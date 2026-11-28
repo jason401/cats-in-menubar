@@ -1105,6 +1105,23 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(Pref.defaults[Pref.finderHUDEverywhere] as? Bool == true, "the list shows over every app unless turned off")
     expect(FinderKeys.dragOperations(.copy) == .copy, "a copy list dragged out of the panel only ever copies, even within one disk")
     expect(FinderKeys.dragOperations(.move) == [.copy, .move], "a cut list dragged out moves where Finder would, and other apps take a copy")
+    do {
+        let rows = (1...5).map { URL(fileURLWithPath: "/tmp/pick\($0).png") }
+        var pick = FinderKeys.select(rows[1], in: rows, selected: [], anchor: nil, extend: false)
+        pick = FinderKeys.select(rows[3], in: rows, selected: pick.selected, anchor: pick.anchor, extend: false)
+        expect(pick.selected == [rows[1], rows[3]] && pick.anchor == rows[3], "clicking panel rows picks each one, without modifiers")
+        expect(FinderKeys.dragged(rows[3], in: rows, selected: pick.selected) == [rows[1], rows[3]],
+               "dragging a picked row takes every picked row, in list order")
+        expect(FinderKeys.dragged(rows[0], in: rows, selected: pick.selected) == [rows[0]], "dragging a row not picked takes it alone")
+        let range = FinderKeys.select(rows[0], in: rows, selected: pick.selected, anchor: pick.anchor, extend: true)
+        expect(range.selected == Set(rows[0...3]) && range.anchor == rows[3], "⇧-click adds every row from the last one clicked")
+        let off = FinderKeys.select(rows[1], in: rows, selected: pick.selected, anchor: pick.anchor, extend: false)
+        expect(off.selected == [rows[3]], "clicking a picked row unpicks it")
+        let gone = FinderKeys.select(URL(fileURLWithPath: "/tmp/gone.png"), in: rows, selected: pick.selected, anchor: pick.anchor, extend: true)
+        expect(gone.selected == pick.selected && gone.anchor == pick.anchor, "a row no longer listed changes nothing")
+        let stale = FinderKeys.select(rows[2], in: rows, selected: [], anchor: URL(fileURLWithPath: "/tmp/gone.png"), extend: true)
+        expect(stale.selected == [rows[2]], "⇧-click without a listed anchor picks just that row")
+    }
 
     let listBoard = NSPasteboard.withUniqueName()
     defer { listBoard.releaseGlobally() }
