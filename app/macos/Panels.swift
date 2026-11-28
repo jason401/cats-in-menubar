@@ -1437,7 +1437,7 @@ struct AccessibilityTab: View {
                 AccessibilityPermissionRow(model: model, info: "Everything on this page needs it, as the cats do.")
             }
             SettingsCard(title: "Finder", info: "Renaming, search, and other text fields use the usual ⌘X, ⌘C, and ⌘V. The first time, macOS asks to let this app control Finder.") {
-                SettingsRow(title: "File shortcuts", titleWidth: 118, info: "Use ⌘X to collect files or folders to move. With Add to copy on, ⌘C collects them to copy. Open the destination and press ⌘V. After copying something else, use ⌃⌘V for the collected files. In another app, ⌃⌘V pastes them there. Names already taken get a number, like “name 2”.") {
+                SettingsRow(title: "File shortcuts", titleWidth: 118, info: "Use ⌘X to collect files or folders to move. With Add to copy on, ⌘C collects them to copy. Open the destination and press ⌘V, in Finder or any other app. After copying something else, use ⌃⌘V for the collected files. Once pasted, a copy list goes out of sight but stays for more pastes until the next copy. Names already taken get a number, like “name 2”.") {
                     SettingsSwitch(title: "File shortcuts in Finder", isOn: $cutPaste)
                 }
                 if cutPaste {
@@ -1447,7 +1447,7 @@ struct AccessibilityTab: View {
                     }
                     if showHUD {
                         Divider()
-                        SettingsRow(title: "In every app", titleWidth: 118, info: "The list stays on screen over any app, not only Finder. In another app, Paste Here or ⌃⌘V pastes every item there as files, the way files copied in Finder paste, and the clipboard is then put back. Nothing is moved. Turned off, the list shows in Finder, and for a moment when an image joins it.") {
+                        SettingsRow(title: "In every app", titleWidth: 118, info: "The list stays on screen over any app, not only Finder. In another app, ⌘V (or ⌃⌘V after copying something else, or Paste Here) pastes every item there as files, the way files copied in Finder paste. Nothing is moved. Turned off, the list shows in Finder, and for a moment when an image joins it.") {
                             SettingsSwitch(title: "Show the list in every app", isOn: $showEverywhere)
                         }
                     }
@@ -1461,7 +1461,7 @@ struct AccessibilityTab: View {
                     }
                     if addToCopy {
                         Divider()
-                        SettingsRow(title: "Add images", titleWidth: 118, info: "An image you copy in any app (a picture from a browser, a screenshot copied to the clipboard) joins the copy list, and the clipboard keeps it for pasting elsewhere. Press ⌘V in a Finder folder to save them all, in the image format below. Copies marked private, such as passwords, are skipped. A cut list is left alone. If macOS asks whether this app may paste from other apps, choose Allow.") {
+                        SettingsRow(title: "Add images", titleWidth: 118, info: "An image you copy in any app (a picture from a browser, a screenshot copied to the clipboard) joins the copy list. From the second item on, the clipboard holds the whole list as files, so ⌘V pastes all of it in a Finder folder (in the image format below) or in any app; a single image stays as copied. Copies marked private, such as passwords, and copies that carry text or an app's own data, such as a Keynote shape or Excel cells, are skipped. A cut list is left alone. If macOS asks whether this app may paste from other apps, choose Allow.") {
                             SettingsSwitch(title: "Add copied images to the list", isOn: $addImages)
                         }
                     }

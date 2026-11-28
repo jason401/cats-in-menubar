@@ -928,14 +928,20 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(act(FinderKeys.x, editing) == .pass && act(FinderKeys.v, editing) == .pass && act(FinderKeys.c, editing) == .pass
            && act(FinderKeys.v, editing, batchShortcut) == .pass, "renaming and search fields keep the keys")
     var other = cut; other.finderFront = false
-    expect(act(FinderKeys.x, other) == .pass && act(FinderKeys.c, other) == .pass && act(FinderKeys.v, other) == .pass
-           && act(FinderKeys.v, other, shifted) == .pass, "other apps keep ⌘X, ⌘C and ⌘V")
+    expect(act(FinderKeys.x, other) == .pass && act(FinderKeys.c, other) == .pass, "other apps keep ⌘X and ⌘C")
+    expect(act(FinderKeys.v, other) == .pasteThrough && act(FinderKeys.v, other, shifted) == .pasteThrough,
+           "⌘V in another app leaves the list on the clipboard to the app, and counts it as pasted")
+    var otherStale = other; otherStale.clipboardUnchanged = false
+    expect(act(FinderKeys.v, otherStale) == .pass && act(FinderKeys.v, otherStale, batchShortcut) == .pasteList,
+           "after another copy, ⌘V in another app is the app's own, and ⌃⌘V still pastes the list")
     var otherTyping = other; otherTyping.editingText = true
     expect(act(FinderKeys.v, other, batchShortcut) == .pasteList && act(FinderKeys.v, otherTyping, batchShortcut) == .pasteList,
            "⌃⌘V in another app pastes the list, into its text fields too")
     var otherEmpty = other; otherEmpty.batchKind = nil
     var otherOff = other; otherOff.cutPaste = false
     var otherBusy = other; otherBusy.pastingList = true
+    expect(act(FinderKeys.v, otherEmpty) == .pass && act(FinderKeys.v, otherOff) == .pass && act(FinderKeys.v, otherBusy) == .pass,
+           "without a list, with the shortcuts off, or while ⌃⌘V is pasting, ⌘V stays the app's own")
     expect(act(FinderKeys.v, otherEmpty, batchShortcut) == .pass && act(FinderKeys.v, otherOff, batchShortcut) == .pass
            && act(FinderKeys.v, otherBusy, batchShortcut) == .swallow && act(FinderKeys.c, other, batchShortcut) == .pass,
            "without a list, or with the shortcuts off, ⌃⌘V stays the app's own; one paste at a time")
@@ -953,9 +959,19 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
            && FinderKeys.collectableImageType(["public.png", "org.nspasteboard.TransientType"]) == nil
            && FinderKeys.collectableImageType(["public.file-url", "public.tiff"]) == nil && FinderKeys.collectableImageType(["public.utf8-plain-text"]) == nil,
            "copied images join the list, never private copies or copied files")
+    expect(FinderKeys.collectableImageType(["public.png", "Apple PNG pasteboard type", "public.html", "org.chromium.source-url"]) == "public.png"
+           && FinderKeys.collectableImageType(["public.png", "public.tiff", "NeXT TIFF v4.0 pasteboard type"]) == "public.png"
+           && FinderKeys.collectableImageType(["com.apple.iWork.TSPNativeData", "public.tiff", "com.adobe.pdf"]) == nil
+           && FinderKeys.collectableImageType(["com.microsoft.Excel.sheet", "public.html", "public.tiff"]) == nil
+           && FinderKeys.collectableImageType(["public.tiff", "public.utf8-plain-text"]) == nil
+           && FinderKeys.foreignTypes(["public.png", "public.utf8-plain-text"]) == ["public.utf8-plain-text"],
+           "only plain picture copies join the list; text or an app's own data (a Keynote shape, Excel cells) keep it out")
     let shotFolder = URL(fileURLWithPath: "/cache/Copied Images"), shot1 = shotFolder.appendingPathComponent("a.png"), shot2 = shotFolder.appendingPathComponent("b.png")
     expect(FinderKeys.unusedImages([shot1, shot2], keeping: [URL(fileURLWithPath: "/cache/./Copied Images/a.png")]) == [shot2],
            "saved images no list holds are removed")
+    let now = Date()
+    expect(Set(FinderKeys.recentlyReleased([shot1: now.addingTimeInterval(-30), shot2: now.addingTimeInterval(-FinderKeys.imageGrace - 1)], now: now).keys) == [shot1]
+           && FinderKeys.imageGrace == 600, "an image that left the list is kept ten minutes for apps still reading it")
     var parts = DateComponents(); parts.year = 2026; parts.month = 11; parts.day = 23; parts.hour = 21; parts.minute = 30; parts.second = 5
     let date = Calendar(identifier: .gregorian).date(from: parts)!
     expect(FinderKeys.imageName(at: date) == "Pasted_Image_20261123_213005.png" && FinderKeys.imageName(at: date, ext: "jpg") == "Pasted_Image_20261123_213005.jpg",
@@ -1030,7 +1046,7 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     batch.collect([inner], as: .copy, appending: true)
     expect(batch.urls == [bFile, cFile, d, inner], "a failed paste leaves the current copy batch open")
     batch.finish(.copy, remaining: batch.urls, succeeded: true)
-    expect(batch.urls == [bFile, cFile, d, inner], "after pasting, the copy batch remains available for repeated pastes")
+    expect(batch.urls == [bFile, cFile, d, inner] && batch.pasted, "after pasting, the copy batch remains available for repeated pastes")
     batch.collect([bFile], as: .copy, appending: true)
     expect(batch.urls == [bFile], "the next ⌘C after a successful paste starts a fresh copy batch")
     batch.collect([folder], as: .move, appending: true)
@@ -1062,17 +1078,30 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     for n in 0..<3 { _ = full.addImage(URL(fileURLWithPath: "/cache/\(n).png"), clipboardCount: n, limit: 3) }
     expect(full.urls.count == 3 && !full.addImage(URL(fileURLWithPath: "/cache/9.png"), clipboardCount: 9, limit: 3) && full.clipboardCount == 2,
            "a list takes no more than the image limit")
+    expect(full.addImage(URL(fileURLWithPath: "/cache/1.png"), clipboardCount: 10, limit: 3) && full.urls.count == 3 && full.clipboardCount == 10,
+           "an image already in a full list can be copied again")
     expect(Pref.defaults[Pref.finderCollectImages] as? Bool == false, "collecting copied images starts off")
     var pasted = FinderFileBatch()
     _ = pasted.addImage(image1, clipboardCount: 1)
     pasted.markPasted()
     expect(pasted.urls == [image1] && pasted.addImage(image2, clipboardCount: 2) && pasted.urls == [image2],
            "after pasting into another app the list stays, and the next copied image starts a new one")
+    var again = FinderFileBatch()
+    _ = again.addImage(image1, clipboardCount: 1)
+    _ = again.addImage(image2, clipboardCount: 2)
+    again.markPasted()
+    expect(again.pasted && again.addImage(image2, clipboardCount: 3) && again.urls == [image2] && !again.pasted && again.clipboardCount == 3,
+           "copying a pasted image again starts a new list with it")
     var pastedCut = FinderFileBatch()
     pastedCut.collect([bFile], as: .move, appending: true)
     pastedCut.markPasted()
     pastedCut.collect([d], as: .move, appending: true)
-    expect(pastedCut.urls == [bFile, d], "a cut list pasted into another app keeps growing and still moves in Finder")
+    expect(pastedCut.urls == [bFile, d] && !pastedCut.pasted, "a cut list pasted into another app keeps growing and still moves in Finder")
+    let shown = CutHUDState(items: [.init(url: bFile)])
+    var hidden = shown; hidden.pasted = true
+    var busyHUD = shown; busyHUD.result = .init(transfer: .copy, count: 1)
+    expect(shown.showsItems && !hidden.showsItems && !busyHUD.showsItems && !CutHUDState().showsItems,
+           "a pasted copy list stays for more pastes, out of sight")
     expect(Pref.defaults[Pref.finderHUDEverywhere] as? Bool == true, "the list shows over every app unless turned off")
 
     let listBoard = NSPasteboard.withUniqueName()
