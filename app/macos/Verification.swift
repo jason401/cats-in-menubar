@@ -1103,6 +1103,8 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(shown.showsItems && !hidden.showsItems && !busyHUD.showsItems && !CutHUDState().showsItems,
            "a pasted copy list stays for more pastes, out of sight")
     expect(Pref.defaults[Pref.finderHUDEverywhere] as? Bool == true, "the list shows over every app unless turned off")
+    expect(FinderKeys.dragOperations(.copy) == .copy, "a copy list dragged out of the panel only ever copies, even within one disk")
+    expect(FinderKeys.dragOperations(.move) == [.copy, .move], "a cut list dragged out moves where Finder would, and other apps take a copy")
 
     let listBoard = NSPasteboard.withUniqueName()
     defer { listBoard.releaseGlobally() }
@@ -1128,6 +1130,12 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     let remainingURLs = clipboard.readObjects(forClasses: [NSURL.self], options: fileOnly) as? [URL]
     expect(removedFolder && batch.urls == [bFile] && remainingURLs == [bFile] && batch.clipboardCount == clipboard.changeCount,
            "removing a folder updates the queued items and their clipboard")
+    batch.collect([bFile, folder, d], as: .move, appending: false)
+    batch.syncClipboard(clipboard, expecting: clipboard.changeCount)
+    let movedOut = batch.remove([folder, d, inner], from: clipboard)
+    let afterDrag = clipboard.readObjects(forClasses: [NSURL.self], options: fileOnly) as? [URL]
+    expect(movedOut && batch.urls == [bFile] && afterDrag == [bFile] && !batch.remove([inner], from: clipboard),
+           "items dragged out of a cut list leave it together, and the clipboard follows")
     let removedLast = batch.remove(bFile, from: clipboard)
     expect(removedLast && batch.urls.isEmpty && batch.clipboardCount == nil && clipboard.types?.isEmpty != false,
            "removing the final item clears the clipboard that held the batch")

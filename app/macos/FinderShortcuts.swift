@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 // With "Add images", an image copied in any app joins the copy list as a file in the app's cache; from the
 // second item on, the clipboard holds the whole list, so ⌘V in any app pastes all of it.
 // Once a copy list is pasted, the panel hides; the list stays for more pastes until the next copy.
+// The panel's items can also be dragged out, all at once from its title or one by one.
 // The image shortcut saves a clipboard image as a file in the current folder (PNG, JPEG or as copied).
 // Finder Automation reads the selection and destination, and Accessibility identifies text fields.
 
@@ -282,6 +283,12 @@ enum FinderKeys {
         if !items.isEmpty { board.writeObjects(items) }
     }
 
+    /// What a drag out of the panel may do. A copy list only copies. A cut list moves where a drag from
+    /// Finder would (on the same disk, ⌘ to force, ⌥ to copy); other apps take a copy.
+    static func dragOperations(_ kind: FinderTransfer) -> NSDragOperation {
+        kind == .copy ? .copy : [.copy, .move]
+    }
+
     /// "2 of 5", shown only for more than one item.
     static func position(_ done: Int, of total: Int) -> String? {
         total > 1 ? "\(min(max(done + 1, 1), total)) of \(total)" : nil
@@ -314,9 +321,12 @@ struct FinderFileBatch {
         return true
     }
 
-    mutating func remove(_ url: URL, from clipboard: NSPasteboard) -> Bool {
-        guard let index = urls.firstIndex(of: url) else { return false }
-        urls.remove(at: index)
+    mutating func remove(_ url: URL, from clipboard: NSPasteboard) -> Bool { remove([url], from: clipboard) }
+
+    mutating func remove(_ gone: [URL], from clipboard: NSPasteboard) -> Bool {
+        let kept = urls.filter { !gone.contains($0) }
+        guard kept.count < urls.count else { return false }
+        urls = kept
         let expected = clipboardCount
         syncClipboard(clipboard, expecting: expected)
         return true
@@ -628,9 +638,11 @@ final class FinderShortcuts: ObservableObject {
         return true
     }
 
-    func removeItem(_ url: URL) {
+    func removeItem(_ url: URL) { takeOff([url]) }
+
+    private func takeOff(_ urls: [URL]) {
         guard let updated = locked({ () -> FinderFileBatch? in
-            guard !transferring, batch.remove(url, from: .general) else { return nil }
+            guard !transferring, batch.remove(urls, from: .general) else { return nil }
             return batch
         }) else { return }
         dismiss?.cancel()
@@ -1036,6 +1048,45 @@ final class FinderShortcuts: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: end)
     }
 
+    // MARK: Dragging items out of the panel
+
+    struct ListDrag { let files: [URL]; let kind: FinderTransfer; let whole: Bool; let token: Int }
+
+    /// A drag of listed items that are still there (main thread).
+    func startDrag(_ urls: [URL], whole: Bool) -> ListDrag? {
+        guard let (kind, token) = locked({ () -> (FinderTransfer, Int)? in
+            transferring || pastingList || batch.urls.isEmpty ? nil : (batch.kind, generation)
+        }) else { return nil }
+        let files = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        return files.isEmpty ? nil : ListDrag(files: files, kind: kind, whole: whole, token: token)
+    }
+
+    /// Dropping a whole copy list counts as pasting it, so it hides. Items Finder moved out of a cut list
+    /// leave it; Finder may still be moving them, so look again for a few seconds.
+    func endDrag(_ drag: ListDrag, operation: NSDragOperation) {
+        guard !operation.isEmpty else { return }
+        AppModel.log("Finder: dragged \(drag.files.count) items out of the panel")
+        if drag.kind == .copy {
+            guard drag.whole, locked({ () -> Bool in
+                guard generation == drag.token, batch.kind == .copy, !batch.urls.isEmpty else { return false }
+                batch.markPasted()
+                return batch.pasted
+            }) else { return }
+            hud.pasted = true
+            refreshPanel()
+        } else if operation.contains(.move) {
+            for delay in [0.3, 1.5, 5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    let gone = drag.files.filter { url in
+                        var info = stat()
+                        return lstat(url.path, &info) != 0 && errno == ENOENT
+                    }
+                    if !gone.isEmpty { self?.takeOff(gone) }
+                }
+            }
+        }
+    }
+
     // MARK: Pasting an image as a file
 
     private enum ImagePaste { case notImage, saved, failed }
@@ -1178,11 +1229,15 @@ struct CutHUDView: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    Image(systemName: hud.kind == .move ? "scissors" : "document.on.document").foregroundStyle(.orange)
-                    Text(hud.kind == .move ? "Cut" : "Copy").font(.system(size: 13, weight: .semibold))
-                    Text("\(hud.items.count)").font(.system(size: 11, weight: .semibold)).padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.orange.opacity(0.25)))
-                    Spacer()
+                    HStack(spacing: 8) {
+                        Image(systemName: hud.kind == .move ? "scissors" : "document.on.document").foregroundStyle(.orange)
+                        Text(hud.kind == .move ? "Cut" : "Copy").font(.system(size: 13, weight: .semibold))
+                        Text("\(hud.items.count)").font(.system(size: 11, weight: .semibold)).padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.orange.opacity(0.25)))
+                        Spacer()
+                    }
+                    .overlay(ListDragArea(shortcuts: shortcuts, urls: hud.items.map(\.url), whole: true,
+                                          tip: "Drag to drop all \(hud.items.count) into Finder or another app"))
                     Button { shortcuts.reset(clearClipboard: true) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                         .buttonStyle(.plain).help("Clear file list")
                 }
@@ -1226,10 +1281,13 @@ struct CutHUDView: View {
         LazyVStack(spacing: rowSpacing) {
             ForEach(items) { item in
                 HStack(spacing: 6) {
-                    Image(nsImage: shortcuts.thumbnails[item.url] ?? NSWorkspace.shared.icon(forFile: item.url.path)).resizable().aspectRatio(contentMode: .fit)
-                        .frame(width: 17, height: 17)
-                    Text(item.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 6) {
+                        Image(nsImage: shortcuts.thumbnails[item.url] ?? NSWorkspace.shared.icon(forFile: item.url.path)).resizable().aspectRatio(contentMode: .fit)
+                            .frame(width: 17, height: 17)
+                        Text(item.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .overlay(ListDragArea(shortcuts: shortcuts, urls: [item.url], whole: false, tip: nil))
                     Button { shortcuts.removeItem(item.url) } label: {
                         Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
                             .frame(width: rowHeight, height: rowHeight)
@@ -1242,6 +1300,67 @@ struct CutHUDView: View {
                 .frame(height: rowHeight)
             }
         }
+    }
+}
+
+/// Drags listed files out of the panel, into Finder or any app that takes files.
+struct ListDragArea: NSViewRepresentable {
+    let shortcuts: FinderShortcuts
+    let urls: [URL]
+    let whole: Bool
+    let tip: String?
+
+    func makeNSView(context: Context) -> ListDragView { ListDragView() }
+    func updateNSView(_ view: ListDragView, context: Context) {
+        view.shortcuts = shortcuts
+        view.urls = urls
+        view.whole = whole
+        view.toolTip = tip
+    }
+}
+
+final class ListDragView: NSView, NSDraggingSource {
+    weak var shortcuts: FinderShortcuts?
+    var urls: [URL] = []
+    var whole = false
+    private var pressed: NSPoint?
+    private var drag: FinderShortcuts.ListDrag?
+    /// Keeps the source alive while a drag outlasts its row.
+    private static var dragging: ListDragView?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) { pressed = event.locationInWindow }
+    override func mouseUp(with event: NSEvent) { pressed = nil }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = pressed, hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3 else { return }
+        pressed = nil
+        guard let shortcuts, let drag = shortcuts.startDrag(urls, whole: whole) else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let items = drag.files.enumerated().map { index, url -> NSDraggingItem in
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            let offset = CGFloat(min(index, 3)) * 4
+            item.setDraggingFrame(NSRect(x: point.x - 16 + offset, y: point.y - 16 - offset, width: 32, height: 32),
+                                  contents: shortcuts.thumbnails[url] ?? NSWorkspace.shared.icon(forFile: url.path))
+            return item
+        }
+        self.drag = drag
+        Self.dragging = self
+        let session = beginDraggingSession(with: items, event: event, source: self)
+        session.draggingFormation = .pile
+        session.animatesToStartingPositionsOnCancelOrFail = true
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        guard context == .outsideApplication, let drag else { return [] }
+        return FinderKeys.dragOperations(drag.kind)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        if let drag { shortcuts?.endDrag(drag, operation: operation) }
+        drag = nil
+        Self.dragging = nil
     }
 }
 
