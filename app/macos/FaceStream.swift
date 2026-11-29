@@ -1,4 +1,5 @@
 import Cocoa
+import ImageIO
 
 /// The CPU wheel as the AI Face board shows it: the round 240 x 240 LCD next to the Mac. The board has room
 /// for more than the menu bar's template wheel, so this is its own drawing in the cats' style: a warm wooden
@@ -127,6 +128,13 @@ enum WheelScene {
         NSGraphicsContext.current?.imageInterpolation = .high
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
     }
+    /// The same RGBA bytes as an image, for a JPEG.
+    static func image(_ rgba: [UInt8]) -> CGImage? {
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
+        return CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
     /// Opaque RGBA (the background fills every pixel) to RGB565, low byte first.
     static func rgb565(_ rgba: [UInt8]) -> Data {
         var out = Data(count: rgba.count / 2)
@@ -140,16 +148,113 @@ enum WheelScene {
     }
 }
 
+/// How each board picture goes, by AI Face's own rule (its app/macos/StreamEncoder.swift and docs/STREAMING_V3.md):
+/// raw RGB565, of which AI Face sends only the changed 16 x 16 tiles, while little changes; one JPEG per picture while
+/// most tiles change. Turning teeth change the whole teeth ring, ~30 KB of raw tiles a picture, which AI Face's
+/// ~370 KB/s raw path carries only about 12 times a second; as a JPEG the same picture is ~11 KB, 24 a second with room.
+struct FaceEncoder {
+    static let tile = 16
+    static let target = 12 * 1024          // bytes per JPEG the quality aims at
+    static let jpegMax = 32768             // the board's limit; bigger pictures go raw
+    static let qualities = 10...85         // in hundredths
+    static let initialQuality = 55         // the wheel's running pictures are ~11 KB at 0.55, so it starts on target
+    static let step = 5
+    static let toJPEG = (frames: 2, share: 0.12)
+    static let toRaw = (frames: 15, share: 0.06)
+    static let maxRefused = 3              // JPEGs refused in a row before this stream goes raw
+
+    /// Tiles with any pixel on the round screen (240 across), as AI Face counts them.
+    static let visible: [(x: Int, y: Int)] = stride(from: 0, to: WheelScene.size, by: tile).flatMap { ty in
+        stride(from: 0, to: WheelScene.size, by: tile).compactMap { tx -> (x: Int, y: Int)? in
+            let r = Double(WheelScene.size) / 2
+            let nx = min(max(r, Double(tx)), Double(tx + tile)), ny = min(max(r, Double(ty)), Double(ty + tile))
+            return (nx - r) * (nx - r) + (ny - r) * (ny - r) < r * r ? (tx, ty) : nil
+        }
+    }
+
+    /// Whether the board takes JPEG (`formats` of the /stream/start reply). Off: always raw.
+    private(set) var jpegAllowed = false
+    private(set) var jpeg = false          // the mode: JPEG pictures now
+    private(set) var quality = FaceEncoder.initialQuality
+    private var busy = 0, calm = 0, refusals = 0
+
+    /// A new stream: raw first.
+    init(jpegAllowed: Bool = false) { self.jpegAllowed = jpegAllowed }
+
+    /// The board takes no JPEG this stream (reason "jpeg_off": older firmware, or no memory for it): raw from now on.
+    mutating func refuseJPEG() { jpegAllowed = false; jpeg = false; busy = 0; calm = 0 }
+    /// AI Face refused this one JPEG (reason "bad_jpeg"); several in a row: raw from now on.
+    mutating func refused() { refusals += 1; if refusals >= Self.maxRefused { refuseJPEG() } }
+    mutating func taken() { refusals = 0 }
+
+    /// The share of visible tiles in which `new` differs from `old` (1 without `old`).
+    static func changedShare(_ old: Data?, _ new: Data) -> Double {
+        guard let old, old.count == new.count, new.count == WheelScene.frameBytes else { return 1 }
+        let n = WheelScene.size, row = tile * 2
+        let changed = old.withUnsafeBytes { a in
+            new.withUnsafeBytes { b in
+                visible.reduce(0) { count, t in
+                    for y in t.y..<(t.y + tile) where memcmp(a.baseAddress! + (y * n + t.x) * 2, b.baseAddress! + (y * n + t.x) * 2, row) != 0 {
+                        return count + 1
+                    }
+                    return count
+                }
+            }
+        }
+        return Double(changed) / Double(visible.count)
+    }
+
+    /// What to send for `rgb565` after `last`, the picture the board shows (nil: not known), and whether it is a JPEG.
+    /// The same picture again (asked only after a JPEG) goes raw, so the resting cat stands on the board lossless.
+    mutating func next(_ rgb565: Data, rgba: [UInt8], last: Data?) -> (body: Data, jpeg: Bool) {
+        let share = Self.changedShare(last, rgb565)
+        if share == 0 { jpeg = false; busy = 0; calm = 0; return (rgb565, false) }
+        if jpegAllowed && last != nil {   // the first picture of a stream is all new: it does not count
+            busy = share > Self.toJPEG.share ? busy + 1 : 0
+            calm = share < Self.toRaw.share ? calm + 1 : 0
+            if !jpeg && busy >= Self.toJPEG.frames { jpeg = true; calm = 0 } else if jpeg && calm >= Self.toRaw.frames { jpeg = false; busy = 0 }
+        }
+        if jpeg, let data = Self.jpeg(rgba, quality: Double(quality) / 100) {
+            adjust(data.count)
+            if data.count <= Self.jpegMax { return (data, true) }
+        }   // too big even now, or not encoded: this one goes raw
+        return (rgb565, false)
+    }
+
+    /// One step toward the target size, with a 20% band so the quality does not swing every picture.
+    private mutating func adjust(_ size: Int) {
+        if size > Self.target { quality -= Self.step } else if size < Self.target * 8 / 10 { quality += Self.step }
+        quality = min(max(quality, Self.qualities.lowerBound), Self.qualities.upperBound)
+    }
+
+    /// Baseline JPEG, 4:2:0 with restart markers (ImageIO below quality 1.0), as the board draws it; nil on failure.
+    /// The tiles wholly outside the round screen go black first (each is one 4:2:0 MCU), so they cost no bytes.
+    static func jpeg(_ rgba: [UInt8], quality: Double) -> Data? {
+        let n = WheelScene.size
+        var pixels = [UInt8](repeating: 0, count: rgba.count)
+        for t in visible { for y in t.y..<(t.y + tile) { let at = (y * n + t.x) * 4; pixels[at..<(at + tile * 4)] = rgba[at..<(at + tile * 4)] } }
+        guard let image = WheelScene.image(pixels) else { return nil }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality,
+                                        kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: false]]
+        CGImageDestinationAddImage(dest, image, options as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+}
+
 /// Streams the wheel to the AI Face board through the AI Face app (its docs/STREAMING_API.md): pictures go
-/// one at a time, the next only after AI Face says the board drew the last one. The board keeps its own
-/// wheel angle and cell, so a slow USB line slows the board's wheel instead of making the teeth jump.
+/// one at a time, the next only after AI Face replies (raw: the board drew it; JPEG: the board took it and
+/// draws it while the next one is on its way). The board keeps its own wheel angle and cell, so a slow USB
+/// line slows the board's wheel instead of making the teeth jump.
 /// A swipe on the board (or another screen picked in AI Face) is the user's choice: the stream stays off
 /// until the setting is switched off and on again. A missing AI Face, board or busy board is tried again.
 final class FaceStream: ObservableObject {
     static let shared = FaceStream()
     static let app = "Cats in Menubar"
-    /// Board pictures a second at most. With the motion capped to this, a frame turns the teeth 7.5° at most.
-    static let maxFPS = 12.0
+    /// Board pictures a second at most: the menu bar's fastest gallop (24 cells a second, 180°/s), so the board
+    /// runs at the menu bar's pace and a frame turns the teeth 7.5° at most. JPEG makes room for it (FaceEncoder).
+    static let maxFPS = 24.0
     /// Degrees the teeth may turn between two board pictures, under half the 30° between teeth, so they
     /// never seem to spin backwards even when the board shows fewer pictures than asked.
     static let maxTurn = 10.0
@@ -168,8 +273,8 @@ final class FaceStream: ObservableObject {
 
     /// The wheel to show now; nil while there is none.
     var source: (() -> Input?)?
-    /// One request to AI Face: path, body, session, timeout; replies (HTTP status, JSON) on the main thread. 0 = no answer.
-    typealias Transport = (_ endpoint: Endpoint, _ method: String, _ path: String, _ body: Data, _ session: String?, _ timeout: Double,
+    /// One request to AI Face: path, body (a JPEG when `jpeg`), session, timeout; replies (HTTP status, JSON) on the main thread. 0 = no answer.
+    typealias Transport = (_ endpoint: Endpoint, _ method: String, _ path: String, _ body: Data, _ jpeg: Bool, _ session: String?, _ timeout: Double,
                            _ done: @escaping (Int, [String: Any]) -> Void) -> Void
     var transport: Transport = FaceStream.http
     var locate: () -> Endpoint? = FaceStream.readDiscovery
@@ -187,7 +292,9 @@ final class FaceStream: ObservableObject {
     private var busy = false
     private var generation = 0   // bumped on every stop, so a late reply from before is dropped
     private var angle = 0.0, step = 0.0, gait = WheelPace.Gait.rest, last = 0.0
-    private var sent: Data?
+    private var sent: Data?        // the picture the board shows, as RGB565
+    private var sentJPEG = false   // ... drawn from a JPEG, so not exactly
+    private var encoder = FaceEncoder()
     private var answered = 0.0   // when AI Face last renewed our lease
     private var counted = 0, countedSince = 0.0
     private(set) var framesSent = 0
@@ -212,15 +319,17 @@ final class FaceStream: ObservableObject {
         let body = (try? JSONSerialization.data(withJSONObject: ["app": Self.app, "lease": Self.lease])) ?? Data()
         let ticket = generation
         busy = true
-        transport(endpoint, "POST", "stream/start", body, nil, 10) { [weak self] code, reply in
+        transport(endpoint, "POST", "stream/start", body, false, nil, 10) { [weak self] code, reply in
             guard let self, ticket == self.generation else { return }
             self.busy = false
             guard code == 200, let session = reply["session"] as? String else { self.failed(code, reply); return }
-            self.session = session; self.sent = nil
+            self.session = session; self.sent = nil; self.sentJPEG = false
+            let jpeg = (reply["formats"] as? [String])?.contains("jpeg") == true
+            self.encoder = FaceEncoder(jpegAllowed: jpeg)
             self.answered = self.clock(); self.last = self.answered
             self.counted = 0; self.countedSince = self.answered; self.fps = 0
             self.state = .streaming
-            AppModel.log("AI Face: streaming the wheel")
+            AppModel.log("AI Face: streaming the wheel (\(jpeg ? "JPEG while it turns" : "raw tiles, the board takes no JPEG"))")
             self.pump()
         }
     }
@@ -250,27 +359,40 @@ final class FaceStream: ObservableObject {
         let started = clock(), dt = min(0.25, max(0, started - last)); last = started
         if input.gait != gait { gait = input.gait; step = 0 } else { step += dt * input.motion.frameRate }
         angle = (angle - min(Self.maxTurn, dt * input.motion.degreesPerSecond)).truncatingRemainder(dividingBy: 360)
-        let picture = WheelScene.frame(angle: angle, cell: WheelOverlayView.cell(gait, step: Int(step), coat: input.coat),
-                                       coat: input.coat, battery: input.battery)
+        let rgba = WheelScene.rgba(angle: angle, cell: WheelOverlayView.cell(gait, step: Int(step), coat: input.coat),
+                                   coat: input.coat, battery: input.battery)
+        let picture = WheelScene.rgb565(rgba)
         // A resting wheel looks again four times a second (a new cat, the battery) and renews the lease every second.
         let interval = input.motion.frameRate > 0 ? 1 / min(Self.maxFPS, input.motion.frameRate) : 0.25
-        let same = picture == sent
+        // After a JPEG the same picture goes once more, raw, so the resting cat shows no JPEG traces.
+        let same = picture == sent && !sentJPEG
         if same && started - answered < 1 { timer = schedule(interval) { [weak self] in self?.pump() }; return }
+        let send = same ? (body: Data(), jpeg: false) : encoder.next(picture, rgba: rgba, last: sent)
         let ticket = generation
         busy = true
-        transport(endpoint, "POST", same ? "stream/keepalive" : "stream/frame", same ? Data() : picture, session, 5) { [weak self] code, reply in
+        transport(endpoint, "POST", same ? "stream/keepalive" : "stream/frame", send.body, send.jpeg, session, 5) { [weak self] code, reply in
             guard let self, ticket == self.generation else { return }
             self.busy = false
             guard code == 200 else {
-                // 400 leaves a running stream alone when `streaming` still says so.
-                if code == 400, reply["streaming"] as? Bool == true { self.timer = self.schedule(1) { [weak self] in self?.pump() }; return }
+                // 400 leaves a running stream alone when `streaming` still says so. A refused JPEG costs only that
+                // picture (the board keeps the last one); "jpeg_off" means raw pictures for the rest of the stream.
+                if code == 400, reply["streaming"] as? Bool == true {
+                    guard send.jpeg else { self.timer = self.schedule(1) { [weak self] in self?.pump() }; return }
+                    if reply["reason"] as? String == "jpeg_off" {
+                        self.encoder.refuseJPEG(); AppModel.log("AI Face: the board takes no JPEG now, raw tiles from here")
+                    } else {
+                        self.encoder.refused()
+                    }
+                    self.timer = self.schedule(interval) { [weak self] in self?.pump() }; return
+                }
                 self.failed(code, reply); return
             }
             let now = self.clock()
             guard reply["streaming"] as? Bool == true else { self.ended(lapsed: now - self.answered > Double(Self.lease) - 0.5); return }
             self.answered = now
             if !same {
-                self.sent = (reply["lost"] as? Bool == true) ? nil : picture
+                self.encoder.taken()
+                self.sent = (reply["lost"] as? Bool == true) ? nil : picture; self.sentJPEG = send.jpeg
                 self.framesSent += 1; self.counted += 1
                 if now - self.countedSince >= 1 { self.fps = Double(self.counted) / (now - self.countedSince); self.counted = 0; self.countedSince = now }
             }
@@ -281,10 +403,10 @@ final class FaceStream: ObservableObject {
     /// The board left our stream. Our own lease running out (a stalled Mac) or an unplugged board comes back
     /// by itself; a swipe or another screen stays as the user left it.
     private func ended(lapsed: Bool) {
-        session = nil; sent = nil
+        session = nil; sent = nil; sentJPEG = false
         guard !lapsed, let endpoint else { connect(); return }
         let ticket = generation
-        transport(endpoint, "GET", "stream/info", Data(), nil, 5) { [weak self] code, info in
+        transport(endpoint, "GET", "stream/info", Data(), false, nil, 5) { [weak self] code, info in
             guard let self, ticket == self.generation else { return }
             if code == 200, info["board"] as? Bool == false { self.retry("Connect the AI Face board."); return }
             self.left = true; self.state = .left
@@ -296,9 +418,9 @@ final class FaceStream: ObservableObject {
     func stop() {
         generation += 1
         timer?.invalidate(); timer = nil
-        busy = false; sent = nil
+        busy = false; sent = nil; sentJPEG = false
         if fps != 0 { fps = 0 }
-        if let endpoint, let session { transport(endpoint, "POST", "stream/stop", Data(), session, 2) { _, _ in } }
+        if let endpoint, let session { transport(endpoint, "POST", "stream/stop", Data(), false, session, 2) { _, _ in } }
         session = nil
     }
     /// At quit: stop and wait a moment for AI Face to take the board back.
@@ -306,7 +428,7 @@ final class FaceStream: ObservableObject {
         guard let endpoint, let session else { return }
         generation += 1
         let done = DispatchSemaphore(value: 0)
-        Self.send(endpoint, "POST", "stream/stop", Data(), session, 0.5) { _, _ in done.signal() }
+        Self.send(endpoint, "POST", "stream/stop", Data(), false, session, 0.5) { _, _ in done.signal() }
         _ = done.wait(timeout: .now() + 0.6)
         self.session = nil
     }
@@ -326,7 +448,7 @@ final class FaceStream: ObservableObject {
         return URLSession(configuration: configuration)
     }()
     /// The request itself; `done` runs on URLSession's queue.
-    private static func send(_ endpoint: Endpoint, _ method: String, _ path: String, _ body: Data, _ stream: String?, _ timeout: Double,
+    private static func send(_ endpoint: Endpoint, _ method: String, _ path: String, _ body: Data, _ jpeg: Bool, _ stream: String?, _ timeout: Double,
                              _ done: @escaping (Int, [String: Any]) -> Void) {
         // "127.0.0.1:<port>" is also the Host header, which AI Face checks.
         guard let url = URL(string: "http://127.0.0.1:\(endpoint.port)/\(path)") else { done(0, [:]); return }
@@ -335,7 +457,7 @@ final class FaceStream: ObservableObject {
         request.setValue(endpoint.token, forHTTPHeaderField: "X-ESP-Token")
         if let stream { request.setValue(stream, forHTTPHeaderField: "X-Stream-Session") }
         if method == "POST" {
-            request.setValue(path == "stream/start" ? "application/json" : "application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.setValue(path == "stream/start" ? "application/json" : jpeg ? "image/jpeg" : "application/octet-stream", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
         session.dataTask(with: request) { data, response, _ in
@@ -344,9 +466,9 @@ final class FaceStream: ObservableObject {
             done(code, reply)
         }.resume()
     }
-    static func http(_ endpoint: Endpoint, _ method: String, _ path: String, _ body: Data, _ stream: String?, _ timeout: Double,
+    static func http(_ endpoint: Endpoint, _ method: String, _ path: String, _ body: Data, _ jpeg: Bool, _ stream: String?, _ timeout: Double,
                      _ done: @escaping (Int, [String: Any]) -> Void) {
-        send(endpoint, method, path, body, stream, timeout) { code, reply in DispatchQueue.main.async { done(code, reply) } }
+        send(endpoint, method, path, body, jpeg, stream, timeout) { code, reply in DispatchQueue.main.async { done(code, reply) } }
     }
 
     /// The line under the switch in Settings → Monitor.

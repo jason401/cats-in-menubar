@@ -1912,12 +1912,13 @@ func testFaceStream(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     let low = WheelScene.frame(angle: 0, cell: 0, coat: 0, battery: .gauge(hasBattery: true, level: 0.1, enabled: true, mono: false))
     let full = WheelScene.frame(angle: 0, cell: 0, coat: 0, battery: .gauge(hasBattery: true, level: 1, enabled: true, mono: false))
     expect(pixel(low, 120 + 92, 120) != pixel(full, 120 + 92, 120), "a low battery shows red where a full one is green")
-    // Board pace: never more than 12 pictures a second, and never a turn that looks backwards.
+    // Board pace: never more than 24 pictures a second, and never a turn that looks backwards.
     for i in 0...100 {
         var pace = WheelPace()
         for _ in 0..<6 { pace.update(cpu: Double(i) / 100) }
         let m = pace.motion(maxFrameRate: FaceStream.maxFPS)
-        expect(m.frameRate <= FaceStream.maxFPS, "board frames stay at 12 a second or fewer")
+        expect(m.frameRate <= FaceStream.maxFPS, "board frames stay at 24 a second or fewer")
+        expect(m == pace.motion(), "the board runs at the menu bar's pace")
         expect(m.frameRate == 0 ? m.degreesPerSecond == 0 : m.degreesPerSecond / m.frameRate < 15, "a board frame turns the teeth under half a tooth gap")
         expect(pace.motion(lowPower: true) == pace.motion(maxFrameRate: WheelPace.lowPowerFPS), "Low Power Mode keeps its 12 fps cap")
         expect(pace.motion() == pace.motion(maxFrameRate: .infinity), "uncapped motion is unchanged")
@@ -1925,7 +1926,7 @@ func testFaceStream(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(FaceStream.maxTurn < 15, "a slow board's frame turns at most \(FaceStream.maxTurn)°")
 
     // The client against a stand-in AI Face.
-    struct Call { var method: String; var path: String; var bytes: Int; var session: String? }
+    struct Call { var method: String; var path: String; var bytes: Int; var jpeg: Bool; var session: String? }
     var calls: [Call] = [], replies: [String: (Int, [String: Any])] = [:]
     var now = 100.0, pending: [() -> Void] = []
     let face = FaceStream()
@@ -1937,9 +1938,12 @@ func testFaceStream(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     face.schedule = { _, work in pending.append(work); return nil }
     var endpoint: FaceStream.Endpoint? = nil
     face.locate = { endpoint }
-    face.transport = { _, method, path, body, session, _, done in
-        calls.append(Call(method: method, path: path, bytes: body.count, session: session))
-        let reply = replies[path] ?? (200, ["streaming": true])
+    var lastJPEG = Data()
+    face.transport = { _, method, path, body, jpeg, session, _, done in
+        calls.append(Call(method: method, path: path, bytes: body.count, jpeg: jpeg, session: session))
+        if jpeg { lastJPEG = body }
+        // "jpeg": the reply to a JPEG picture, when it differs from a raw one's.
+        let reply = (jpeg ? replies["jpeg"] : nil) ?? replies[path] ?? (200, ["streaming": true])
         done(reply.0, reply.1)
     }
     func runPending() { let work = pending; pending = []; work.forEach { $0() } }
@@ -2002,6 +2006,61 @@ func testFaceStream(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     replies["stream/start"] = (200, ["session": "s2", "streaming": true])
     runPending()
     expect(face.state == .streaming && located == 1 && calls.last?.session == "s2", "the new port and token are read again")
+    expect(!calls.contains { $0.jpeg }, "a board without JPEG in `formats` gets raw pictures only")
+
+    // A board that takes JPEG: a galloping wheel goes as JPEG after two raw pictures, at the menu bar's 24 fps.
+    func frames(_ session: String) -> [Call] { calls.filter { $0.path == "stream/frame" && $0.session == session } }
+    func restart(_ session: String) {
+        face.update(enabled: false, available: true)
+        pending = []   // stopping invalidates the real timers
+        replies["stream/start"] = (200, ["session": session, "streaming": true, "formats": ["rgb565le", "jpeg"]])
+        face.update(enabled: true, available: true)
+    }
+    let gallop = FaceStream.Input(gait: .run, motion: WheelPace.Motion(frameRate: 24, degreesPerSecond: 180), coat: 0, battery: .plain)
+    input = gallop
+    restart("s3")
+    for _ in 0..<6 { now += 1 / 24; runPending() }
+    let run = frames("s3")
+    expect(run.count == 7 && run.prefix(2).allSatisfy { !$0.jpeg && $0.bytes == 115_200 } && run.dropFirst(2).allSatisfy { $0.jpeg },
+           "a turning wheel goes as JPEG from its third picture (\(run.map { $0.jpeg ? "J\($0.bytes)" : "raw" }))")
+    expect(run.dropFirst(2).allSatisfy { $0.bytes <= FaceEncoder.target + 2048 }, "galloping JPEGs stay near the 12 KiB target (\(run.map(\.bytes)))")
+    // What the board draws: baseline (SOF0), 240 x 240, Y 2x2 and Cb, Cr 1x1 (4:2:0), one picture ending in EOI.
+    let jpegBytes = [UInt8](lastJPEG)
+    var segments: [UInt8: [UInt8]] = [:], at = 2   // marker → its segment, up to the scan
+    while at + 4 <= jpegBytes.count, jpegBytes[at] == 0xFF {
+        let marker = jpegBytes[at + 1], length = Int(jpegBytes[at + 2]) << 8 | Int(jpegBytes[at + 3])
+        segments[marker] = Array(jpegBytes[min(jpegBytes.count, at + 4)..<min(jpegBytes.count, at + 2 + length)])
+        if marker == 0xDA { break }
+        at += 2 + length
+    }
+    expect(jpegBytes.starts(with: [0xFF, 0xD8]) && jpegBytes.suffix(2) == [0xFF, 0xD9] && segments[0xDA] != nil, "a JPEG picture is one whole file")
+    let sof0 = segments[0xC0] ?? []
+    expect(sof0.count == 15 && Array(sof0[1..<6]) == [0, 240, 0, 240, 3] && sof0[7] == 0x22 && sof0[10] == 0x11 && sof0[13] == 0x11,
+           "the JPEG is baseline 240 x 240 4:2:0 (SOF0 \(sof0))")
+    expect(segments[0xC2] == nil, "the JPEG is not progressive")
+    // The cat comes to rest: one last picture, then the same picture raw so no JPEG traces stay, then only keepalives.
+    input = FaceStream.Input(gait: .rest, motion: WheelPace.Motion(frameRate: 0, degreesPerSecond: 0), coat: 0, battery: .plain)
+    for _ in 0..<3 { now += 0.25; runPending() }
+    let settled = frames("s3")
+    expect(settled.count == run.count + 2 && settled.last?.jpeg == false && settled.last?.bytes == 115_200, "a resting wheel ends on a raw picture")
+    for _ in 0..<2 { now += 0.25; runPending() }
+    expect(frames("s3").count == settled.count, "the raw resting picture is not sent again")
+    // A refused JPEG costs that picture only; three in a row: raw for the rest of the stream, still streaming.
+    input = gallop
+    replies["jpeg"] = (400, ["streaming": true, "reason": "bad_jpeg"])
+    for _ in 0..<7 { now += 1 / 24; runPending() }
+    let refused = frames("s3").suffix(7)
+    expect(face.state == .streaming && refused.filter(\.jpeg).count == 3 && refused.suffix(3).allSatisfy { !$0.jpeg },
+           "three refused JPEGs in a row turn JPEG off, the stream goes on (\(refused.map { $0.jpeg ? "J" : "raw" }))")
+    // "jpeg_off": the board has no JPEG this stream; raw at once, and JPEG again on the next stream.
+    replies["jpeg"] = (400, ["streaming": true, "reason": "jpeg_off"])
+    restart("s4")
+    for _ in 0..<5 { now += 1 / 24; runPending() }
+    expect(face.state == .streaming && frames("s4").filter(\.jpeg).count == 1 && frames("s4").count == 6, "jpeg_off: raw pictures from then on")
+    replies["jpeg"] = nil
+    restart("s5")
+    for _ in 0..<3 { now += 1 / 24; runPending() }
+    expect(frames("s5").last?.jpeg == true, "a new stream asks for JPEG again")
     face.update(enabled: false, available: true)
 }
 

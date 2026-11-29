@@ -539,12 +539,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stepWheel()
         layoutChanged()
     }
-    /// What the board's wheel shows: the same cat, gait and battery as the menu bar, at the board's pace.
+    /// What the board's wheel shows: the same cat, gait, battery and pace as the menu bar (Low Power Mode's cap too).
     func faceInput() -> FaceStream.Input? {
         guard wheelOn else { return nil }
         let waiting = paused || colony.wheelWaiting || wheelDropShown
+        let cap = min(FaceStream.maxFPS, ProcessInfo.processInfo.isLowPowerModeEnabled ? WheelPace.lowPowerFPS : .infinity)
         return FaceStream.Input(gait: waiting ? .rest : wheelPace.gait,
-                                motion: waiting ? WheelPace.Motion(frameRate: 0, degreesPerSecond: 0) : wheelPace.motion(maxFrameRate: FaceStream.maxFPS),
+                                motion: waiting ? WheelPace.Motion(frameRate: 0, degreesPerSecond: 0) : wheelPace.motion(maxFrameRate: cap),
                                 coat: colony.wheel?.coat ?? 0, battery: wheelBattery)
     }
     func tick() {
