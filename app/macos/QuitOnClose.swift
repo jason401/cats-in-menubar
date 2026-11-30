@@ -2,7 +2,7 @@ import Cocoa
 import ApplicationServices
 
 // Quit on close (Settings > Accessibility, off by default): an app quits once its last window closes.
-// It covers every app with a Dock icon except a list kept running, or only picked apps.
+// It covers only the apps picked in Settings, none to start with.
 //
 // How a close is noticed (the same rules Vorssaint's auto quit follows, written anew here):
 // - Each covered app gets one Accessibility observer for windows appearing, closing and minimizing.
@@ -44,12 +44,9 @@ struct WindowSample: Equatable {
     var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
-/// Which apps are covered, as the settings say.
+/// Which apps are covered, as the settings say: only the picked ones.
 struct QuitScope: Equatable {
-    var all = true
     var picked: Set<String> = []
-    var exceptions: Set<String> = []
-    var menuBarApps: Set<String> = []
 }
 
 /// The decisions, kept free of the system so they can be tested.
@@ -73,42 +70,28 @@ enum QuitOnCloseRules {
     /// Never quit: Finder hosts the desktop, and quitting Phone ends calls.
     static let mandatoryExceptions = ["com.apple.finder", "com.apple.mobilephone"]
 
-    /// Kept running in "All apps" until the user changes the list: they play, take calls or deliver
-    /// messages with no window open.
-    static let defaultExceptions = [
-        "com.apple.Music", "com.spotify.client", "com.apple.podcasts", "com.apple.mobilephone", "com.apple.FaceTime",
-        "com.apple.MobileSMS", "com.apple.mail", "com.kakao.KakaoTalkMac", "com.tinyspeck.slackmacgap", "com.hnc.Discord",
-        "us.zoom.xos", "com.microsoft.teams2", "com.microsoft.teams",
-        "local.aiilluminati", "local.aiface",   // the AI chats and the face board keep working with no window open
-    ]
-
     /// Whether an app is on a list: by its id, as a Windows app of a listed Parallels, or as an app
-    /// inside a listed app's bundle.
+    /// inside a listed app's bundle. The enclosing folders are built from the path's parts, one pass,
+    /// so any path ends: going up with deletingLastPathComponent never reaches "/" from a path with "//"
+    /// (MATLAB's helper sits in ".../bin/maca64//MATLABWindow.app") and only piled up "/.." for ever.
     static func listed(bundle: String, url: URL?, in list: Set<String>, bundleID: (URL) -> String? = { Bundle(url: $0)?.bundleIdentifier }) -> Bool {
         if list.contains(bundle) { return true }
         if bundle.hasPrefix("com.parallels.winapp."), list.contains("com.parallels.desktop.console") { return true }
-        var folder = url?.deletingLastPathComponent()
-        while let current = folder, current.path != "/", !current.path.isEmpty {
-            if current.pathExtension == "app", let id = bundleID(current), list.contains(id) { return true }
-            folder = current.deletingLastPathComponent()
+        guard let url, url.isFileURL else { return false }
+        var folder = ""
+        for part in (url.path as NSString).pathComponents.dropLast() {
+            folder = (folder as NSString).appendingPathComponent(part)
+            if (part as NSString).pathExtension == "app", let id = bundleID(URL(fileURLWithPath: folder, isDirectory: true)), list.contains(id) { return true }
         }
         return false
     }
 
-    /// Menu bar apps (LSUIElement) quit only once picked and while in the Dock; background-only apps never.
-    static func background(uiElement: Bool, backgroundOnly: Bool, optedIn: Bool, inDock: Bool) -> Bool {
-        if backgroundOnly { return true }
-        return uiElement && !(optedIn && inDock)
-    }
-
-    /// Whether an app may quit on close.
-    static func covered(bundle: String?, url: URL?, policy: NSApplication.ActivationPolicy, own: String?, uiElement: Bool, backgroundOnly: Bool,
+    /// Whether an app may quit on close: only a picked app with a Dock icon, never a background-only one.
+    /// An app not picked is not looked into any further.
+    static func covered(bundle: String?, url: URL?, policy: NSApplication.ActivationPolicy, own: String?, backgroundOnly: Bool,
                         scope: QuitScope, bundleID: (URL) -> String? = { Bundle(url: $0)?.bundleIdentifier }) -> Bool {
-        guard let bundle, bundle != own, policy == .regular, !backgroundOnly else { return false }
-        if listed(bundle: bundle, url: url, in: Set(mandatoryExceptions), bundleID: bundleID) { return false }
-        if !scope.all { return scope.picked.contains(bundle) }
-        if listed(bundle: bundle, url: url, in: scope.exceptions, bundleID: bundleID) { return false }
-        return !background(uiElement: uiElement, backgroundOnly: backgroundOnly, optedIn: scope.menuBarApps.contains(bundle), inDock: policy == .regular)
+        guard let bundle, bundle != own, policy == .regular, !backgroundOnly, scope.picked.contains(bundle) else { return false }
+        return !listed(bundle: bundle, url: url, in: Set(mandatoryExceptions), bundleID: bundleID)
     }
 
     /// Apps that can be listed in the settings: this app and Finder never, and only apps with a Dock icon.
@@ -265,15 +248,10 @@ final class RunLoopThread {
 
 final class QuitOnClose: ObservableObject {
     static let shared = QuitOnClose()
-    /// Picked bundle ids, in the order they were picked ("Picked apps").
+    /// Picked bundle ids, in the order they were picked: the only apps that quit. None to start with.
     @Published private(set) var picked: [String] = UserDefaults.standard.stringArray(forKey: Pref.quitOnCloseApps) ?? []
-    /// Bundle ids kept running ("All apps").
-    @Published private(set) var exceptions: [String] = UserDefaults.standard.stringArray(forKey: Pref.quitOnCloseExceptions) ?? QuitOnCloseRules.defaultExceptions
-    /// Menu bar apps allowed to quit in "All apps" while they show a Dock icon.
-    @Published private(set) var menuBarApps: [String] = UserDefaults.standard.stringArray(forKey: Pref.quitOnCloseMenuBarApps) ?? []
-    /// Apps the open picker lists: running ones first, then listed apps that are installed but not running.
+    /// Apps the open picker lists: running ones first, then picked apps that are installed but not running.
     @Published private(set) var apps: [TidyApp] = []
-    @Published private(set) var menuBarCandidates: [TidyApp] = []
     @Published private(set) var running = false
 
     private lazy var watcher = CloseWatcher(owner: self)
@@ -299,10 +277,7 @@ final class QuitOnClose: ObservableObject {
     }
 
     var enabled: Bool { UserDefaults.standard.bool(forKey: Pref.quitOnClose) }
-    var allApps: Bool { UserDefaults.standard.bool(forKey: Pref.quitOnCloseAll) }
-    /// The list the picker edits: exceptions for all apps, picks otherwise.
-    var list: [String] { allApps ? exceptions : picked }
-    var scope: QuitScope { QuitScope(all: allApps, picked: Set(picked), exceptions: Set(exceptions), menuBarApps: Set(menuBarApps)) }
+    var scope: QuitScope { QuitScope(picked: Set(picked)) }
 
     /// Starts, stops or updates the watching from the settings and the Accessibility permission.
     func apply() {
@@ -333,22 +308,9 @@ final class QuitOnClose: ObservableObject {
             list.append(TidyApp(bundle: bundle, running: app))
         }
         list.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        let missing = self.list.filter { !seen.contains($0) && NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+        let missing = picked.filter { !seen.contains($0) && NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
             .map { TidyApp(bundle: $0) }
         apps = list + missing
-
-        // Menu bar apps: running ones that declare LSUIElement, then listed ones not running.
-        var bars: [TidyApp] = []
-        var seenBars = Set<String>()
-        for app in NSWorkspace.shared.runningApplications {
-            guard let bundle = app.bundleIdentifier, bundle != own, let url = app.bundleURL,
-                  let info = Bundle(url: url)?.infoDictionary, Self.flag(info["LSUIElement"]), !Self.flag(info["LSBackgroundOnly"]),
-                  seenBars.insert(bundle).inserted else { continue }
-            bars.append(TidyApp(bundle: bundle, running: app))
-        }
-        bars.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        menuBarCandidates = bars + menuBarApps.filter { !seenBars.contains($0) && NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
-            .map { TidyApp(bundle: $0) }
     }
 
     static func flag(_ value: Any?) -> Bool {
@@ -357,33 +319,17 @@ final class QuitOnClose: ObservableObject {
         return false
     }
 
-    /// Turns an app on in the current list: picked to quit, or kept running.
-    func setListed(_ bundle: String, _ on: Bool) {
-        if allApps {
-            exceptions.removeAll { $0 == bundle }
-            if on { exceptions.append(bundle) }
-            UserDefaults.standard.set(exceptions, forKey: Pref.quitOnCloseExceptions)
-        } else {
-            picked.removeAll { $0 == bundle }
-            if on { picked.append(bundle) }
-            UserDefaults.standard.set(picked, forKey: Pref.quitOnCloseApps)
-        }
+    /// Picks an app to quit on close, or drops it.
+    func setPicked(_ bundle: String, _ on: Bool) {
+        picked.removeAll { $0 == bundle }
+        if on { picked.append(bundle) }
+        UserDefaults.standard.set(picked, forKey: Pref.quitOnCloseApps)
         apply()
     }
 
-    func setMenuBarApp(_ bundle: String, _ on: Bool) {
-        menuBarApps.removeAll { $0 == bundle }
-        if on { menuBarApps.append(bundle) }
-        UserDefaults.standard.set(menuBarApps, forKey: Pref.quitOnCloseMenuBarApps)
-        apply()
-    }
-
-    /// Installed apps in the current list, for the settings row.
-    var listedCount: Int {
-        list.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }.count
-    }
-    var menuBarAppCount: Int {
-        menuBarApps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }.count
+    /// Installed picked apps, for the settings row.
+    var pickedCount: Int {
+        picked.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }.count
     }
 }
 
@@ -459,11 +405,11 @@ private final class CloseWatcher {
     }
 
     private func covered(_ pid: pid_t) -> Bool {
-        guard pid != ownPID, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return false }
+        guard pid != ownPID, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+              let bundle = app.bundleIdentifier, scope.picked.contains(bundle) else { return false }
         let info = app.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary } ?? [:]
-        return QuitOnCloseRules.covered(bundle: app.bundleIdentifier, url: app.bundleURL, policy: app.activationPolicy, own: ownBundle,
-                                        uiElement: QuitOnClose.flag(info["LSUIElement"]), backgroundOnly: QuitOnClose.flag(info["LSBackgroundOnly"]),
-                                        scope: scope)
+        return QuitOnCloseRules.covered(bundle: bundle, url: app.bundleURL, policy: app.activationPolicy, own: ownBundle,
+                                        backgroundOnly: QuitOnClose.flag(info["LSBackgroundOnly"]), scope: scope)
     }
 
     // MARK: Observers

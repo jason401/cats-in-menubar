@@ -1246,30 +1246,39 @@ func testQuitOnClose(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(R.onCloseButton(CGPoint(x: 120, y: 120), of: frame) && !R.onCloseButton(CGPoint(x: 140, y: 120), of: frame),
            "by place alone, only the close button's diagonal counts, never the minimize button")
     expect(R.minimized(tags: 1 << 60) && !R.minimized(tags: 1 << 39), "the window server's minimized tag")
-    func covered(_ bundle: String, all: Bool = true, picked: Set<String> = [], kept: Set<String> = [], bars: Set<String> = [],
-                 policy: NSApplication.ActivationPolicy = .regular, ui: Bool = false, background: Bool = false, url: URL? = nil) -> Bool {
-        R.covered(bundle: bundle, url: url, policy: policy, own: "me", uiElement: ui, backgroundOnly: background,
-                  scope: QuitScope(all: all, picked: picked, exceptions: kept, menuBarApps: bars), bundleID: { $0.lastPathComponent == "Host.app" ? "com.host" : nil })
+    let hostID: (URL) -> String? = { $0.lastPathComponent == "Host.app" ? "com.host" : nil }
+    func covered(_ bundle: String, picked: Set<String> = [], policy: NSApplication.ActivationPolicy = .regular, background: Bool = false,
+                 url: URL? = nil, bundleID: ((URL) -> String?)? = nil) -> Bool {
+        R.covered(bundle: bundle, url: url, policy: policy, own: "me", backgroundOnly: background,
+                  scope: QuitScope(picked: picked), bundleID: bundleID ?? hostID)
     }
-    expect(covered("com.apple.TextEdit") && !covered("com.apple.Music", kept: ["com.apple.Music"]), "all apps: everything but the ones kept running")
-    expect(covered("com.apple.Preview", all: false, picked: ["com.apple.Preview"]) && !covered("com.apple.TextEdit", all: false, picked: ["com.apple.Preview"]),
-           "picked: only the picked apps")
-    expect(!covered("com.apple.finder") && !covered("com.apple.mobilephone", all: false, picked: ["com.apple.mobilephone"]) && !covered("me"),
-           "Finder, Phone and this app never quit, even when picked")
-    expect(!covered("x", policy: .accessory) && !covered("x", background: true) && !covered("x", all: false, picked: ["x"], background: true),
+    expect(!covered("com.apple.TextEdit") && QuitScope().picked.isEmpty && Pref.defaults[Pref.quitOnCloseApps] == nil,
+           "no app quits until it is picked")
+    expect(covered("com.apple.Preview", picked: ["com.apple.Preview"]) && !covered("com.apple.TextEdit", picked: ["com.apple.Preview"]),
+           "only the picked apps quit")
+    expect(!covered("com.apple.finder", picked: ["com.apple.finder"]) && !covered("com.apple.mobilephone", picked: ["com.apple.mobilephone"])
+           && !covered("me", picked: ["me"]), "Finder, Phone and this app never quit, even when picked")
+    expect(!covered("x", picked: ["x"], policy: .accessory) && !covered("x", picked: ["x"], background: true),
            "apps without a Dock icon and background apps never quit")
-    expect(!covered("bar", ui: true) && covered("bar", bars: ["bar"], ui: true), "menu bar apps quit only once allowed")
-    expect(!covered("com.host.helper", kept: ["com.host"], url: URL(fileURLWithPath: "/Applications/Host.app/Contents/Helpers/Helper.app")),
-           "an app inside a kept app's bundle is kept too")
-    expect(!covered("com.parallels.winapp.notepad", kept: ["com.parallels.desktop.console"]), "Windows apps of a kept Parallels are kept")
+    expect(R.listed(bundle: "com.host.helper", url: URL(fileURLWithPath: "/Applications/Host.app/Contents/Helpers/Helper.app"), in: ["com.host"], bundleID: hostID)
+           && !R.listed(bundle: "com.host.helper", url: URL(fileURLWithPath: "/Applications/Other.app/Contents/Helpers/Helper.app"), in: ["com.host"], bundleID: hostID),
+           "an app inside a listed app's bundle is listed too")
+    expect(R.listed(bundle: "com.parallels.winapp.notepad", url: nil, in: ["com.parallels.desktop.console"], bundleID: hostID), "Windows apps of a listed Parallels are listed")
+    // MATLAB's web window helper (org.cef.MATLABWindow) has "//" in its bundle URL; walking up with
+    // deletingLastPathComponent never reached "/" and the Quit on close thread ate memory without end.
+    var looked: [String] = []
+    let matlab = URL(string: "file:///Applications/MATLAB_R2024b.app/bin/maca64//MATLABWindow.app/")!
+    let matlabListed = R.listed(bundle: "org.cef.MATLABWindow", url: matlab, in: ["com.host"]) { looked.append($0.path); return nil }
+    expect(!matlabListed && looked == ["/Applications/MATLAB_R2024b.app"], "a bundle path with \"//\" is walked once, folder by folder")
+    expect(R.listed(bundle: "com.host.helper", url: URL(string: "file:///Applications/Host.app/Contents//Helpers/./Helper.app/")!, in: ["com.host"], bundleID: hostID),
+           "an app inside a listed app is found through \"//\" and \".\" too")
+    var asked = 0
+    expect(!covered("org.cef.MATLABWindow", picked: ["com.mathworks.matlab"], url: matlab, bundleID: { _ in asked += 1; return nil }) && asked == 0,
+           "an app not picked is never looked into")
     expect(!R.pickable(bundle: "com.apple.finder", policy: .regular, own: "me") && !R.pickable(bundle: "me", policy: .regular, own: "me")
            && !R.pickable(bundle: "x", policy: .accessory, own: "me") && R.pickable(bundle: "com.apple.TextEdit", policy: .regular, own: "me"),
            "only regular apps can be listed, never Finder or this app")
     expect(QuitOnClose.flag(NSNumber(value: true)) && QuitOnClose.flag("YES") && !QuitOnClose.flag(nil) && !QuitOnClose.flag("0"), "Info.plist flags read as numbers or text")
-    expect(Pref.defaults[Pref.quitOnCloseAll] as? Bool == true
-           && (Pref.defaults[Pref.quitOnCloseExceptions] as? [String])?.contains("com.apple.Music") == true
-           && R.defaultExceptions.contains("com.apple.mobilephone") && R.defaultExceptions.contains("com.kakao.KakaoTalkMac") && R.defaultExceptions.contains("local.aiilluminati"),
-           "quit on close covers all apps, keeping players, calls and messengers running")
     expect(Pref.defaults[Pref.finderCutPaste] as? Bool == false && Pref.defaults[Pref.finderPasteImages] as? Bool == false
            && Pref.defaults[Pref.quitOnClose] as? Bool == false, "Finder shortcuts and quit on close start off")
     expect(SettingsWindowController.tabs.map(\.0) == ["General", "Cats", "Monitor", "Accessibility"], "tabs run General, Cats, Monitor, then Accessibility (scroll and menu bar settings live there)")

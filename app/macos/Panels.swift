@@ -35,17 +35,14 @@ enum Pref {
     static let finderCollectImages = "finderCollectImages" // images copied in any app join the copy list
     static let finderImageFormat = "finderImageFormat" // how pasted and collected images are saved: png, jpeg or original
     static let quitOnClose = "quitOnClose"             // picked apps quit when their last window closes (QuitOnClose)
-    static let quitOnCloseApps = "quitOnCloseApps"     // picked bundle ids ("Picked apps")
-    static let quitOnCloseAll = "quitOnCloseAll"       // every app but the exceptions, or only picked apps
-    static let quitOnCloseExceptions = "quitOnCloseExceptions" // bundle ids kept running in "All apps"
-    static let quitOnCloseMenuBarApps = "quitOnCloseMenuBarApps" // menu bar apps allowed to quit in "All apps" while in the Dock
+    static let quitOnCloseApps = "quitOnCloseApps"     // picked bundle ids: the only apps that quit, none by default
     static let panelOnHover = "panelOnHover"           // resting the pointer on the icon opens the panel (DashboardPanel)
     static let defaults: [String: Any] = [
         count: 3, fixedLineup: false, rotate: false, rotatePace: 1, paused: false, quiet: false, activity: 1, adaptivePower: true, allowDrag: true,
         nightQuiet: false, nightFrom: 23, nightTo: 7, interval: 2.0, topApps: 2, toyColor: -1, laser: true, scrollReverse: false, display: "",
         showCPU: true, showGPU: true, showMemory: true, showDisk: true, showBattery: true, showNetwork: true, cpuWheel: false, wheelSwapRange: WheelShift.defaultRange, wheelBattery: true, wheelBatteryMono: false, faceStream: false,
         tidy: false, tidyLeftmost: true, finderCutPaste: false, finderPasteImages: false, finderCutPasteHUD: true, finderHUDEverywhere: true, finderCutAdds: true, finderCopyAdds: true, finderCollectImages: false, finderImageFormat: "png", quitOnClose: false,
-        quitOnCloseAll: true, quitOnCloseExceptions: QuitOnCloseRules.defaultExceptions, panelOnHover: true,
+        panelOnHover: true,
     ]
 }
 
@@ -1430,7 +1427,6 @@ struct AccessibilityTab: View {
     @AppStorage(Pref.finderCollectImages) private var addImages = false
     @AppStorage(Pref.finderImageFormat) private var imageFormat = FinderKeys.ImageFormat.png.rawValue
     @AppStorage(Pref.quitOnClose) private var quitOnClose = false
-    @AppStorage(Pref.quitOnCloseAll) private var quitAll = true
     var body: some View {
         SettingsPage {
             SettingsCard(title: "Accessibility") {
@@ -1485,20 +1481,9 @@ struct AccessibilityTab: View {
                     SettingsSwitch(title: "Quit apps when their last window closes", isOn: $quitOnClose)
                 }
                 Divider()
-                SettingsRow(title: "Apps", titleWidth: 118, info: "All apps: every app with a Dock icon, except the ones kept running (music, calls and messengers to start with). Picked: only the apps you choose. Finder is never quit.") {
-                    SettingsSegments(options: [("All apps", true), ("Picked", false)], selection: $quitAll)
-                }
-                Divider()
-                SettingsRow(title: quitAll ? "Keep running" : "Quit these", titleWidth: 118) {
-                    SettingsStatus(text: AppPicker.summary(quitter.listedCount))
+                SettingsRow(title: "Quit these", titleWidth: 118, info: "Only the apps you pick quit; every app stays open until you pick it. Apps with a Dock icon can be picked. Finder is never quit.") {
+                    SettingsStatus(text: AppPicker.summary(quitter.pickedCount))
                     SettingsAction(title: "Choose…") { AppPicker.show(.quitOnClose) }.frame(width: 76)
-                }
-                if quitAll {
-                    Divider()
-                    SettingsRow(title: "Menu bar apps", titleWidth: 118, info: "Menu bar apps stay open. Ones picked here quit after their last window closes while they show a Dock icon. Keep running still wins.") {
-                        SettingsStatus(text: AppPicker.summary(quitter.menuBarAppCount))
-                        SettingsAction(title: "Choose…") { AppPicker.show(.quitMenuBarApps) }.frame(width: 76)
-                    }
                 }
             }
             ScrollCards(reverser: ScrollDirection.shared)
@@ -1509,14 +1494,13 @@ struct AccessibilityTab: View {
 
 /// App lists open in their own small window from a Choose… button, so the settings page stays short.
 enum AppPicker: String {
-    case quitOnClose, quitMenuBarApps, tidy, scrollSources
+    case quitOnClose, tidy, scrollSources
     static let size = NSSize(width: 320, height: 440)
     private static var windows: [AppPicker: NSWindow] = [:]
 
     var title: String {
         switch self {
         case .quitOnClose: "Quit on close apps"
-        case .quitMenuBarApps: "Menu bar apps to quit"
         case .tidy: "Apps in the panel"
         case .scrollSources: "Scroll sources"
         }
@@ -1524,7 +1508,6 @@ enum AppPicker: String {
     var view: AnyView {
         switch self {
         case .quitOnClose: AnyView(QuitAppsPicker(quitter: QuitOnClose.shared))
-        case .quitMenuBarApps: AnyView(QuitMenuBarAppsPicker(quitter: QuitOnClose.shared))
         case .tidy: AnyView(TidyAppsPicker(tidy: MenuBarTidy.shared))
         case .scrollSources: AnyView(ScrollSourcesList(reverser: ScrollDirection.shared))
         }
@@ -1611,23 +1594,10 @@ struct ScrollSourcesList: View {
 
 struct QuitAppsPicker: View {
     @ObservedObject var quitter: QuitOnClose
-    @AppStorage(Pref.quitOnCloseAll) private var quitAll = true
     var body: some View {
-        AppPickerList(apps: quitter.apps, picked: quitter.list, empty: "Open the apps you want here, then pick them.",
-                      footer: quitAll ? "Switched on: the app keeps running when its last window closes. Open apps with a Dock icon are listed. Finder is never quit."
-                                      : "Switched on: the app quits when its last window closes. Open apps with a Dock icon are listed. Finder is never quit.",
-                      setPicked: quitter.setListed)
-            .onAppear { quitter.refreshApps() }
-            .onChange(of: quitAll) { quitter.refreshApps() }
-    }
-}
-
-struct QuitMenuBarAppsPicker: View {
-    @ObservedObject var quitter: QuitOnClose
-    var body: some View {
-        AppPickerList(apps: quitter.menuBarCandidates, picked: quitter.menuBarApps, empty: "No menu bar apps are open.",
-                      footer: "Switched on: the menu bar app quits when its last window closes, while it shows a Dock icon.",
-                      setPicked: quitter.setMenuBarApp)
+        AppPickerList(apps: quitter.apps, picked: quitter.picked, empty: "Open the apps you want here, then pick them.",
+                      footer: "Switched on: the app quits when its last window closes. Every app starts off. Open apps with a Dock icon are listed. Finder is never quit.",
+                      setPicked: quitter.setPicked)
             .onAppear { quitter.refreshApps() }
     }
 }
