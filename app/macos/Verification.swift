@@ -1367,6 +1367,19 @@ func renderPanels(to directory: String) {
         view.frame = NSRect(origin: .zero, size: view.fittingSize)
         save(view, name)
     }
+    // The update space: a new version, an install running, and a failed install with the line back under the bar.
+    let started = Date()
+    var building = UpdateProgress(estimates: [0: 8, 1: 150, 2: 40, 3: 5, 4: 5], at: started.addingTimeInterval(-41))
+    building.move(to: 1, at: started.addingTimeInterval(-30)); building.line = "Compiling Panels.swift (12/34)"
+    var failed = building; failed.failed = true; failed.line = "error: Panels.swift:120: cannot find 'x' in scope"
+    let updates = NSHostingView(rootView: HStack(alignment: .top, spacing: 8) {
+        ForEach(Array([(String?("abc1234def"), UpdateProgress?.none), ("abc1234def", building), ("abc1234def", failed)].enumerated()), id: \.offset) { _, state in
+            DashboardView(model: model, system: system, hover: DashboardHover(), openSettings: {}, play: {}, previewUpdate: state)
+                .background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }.padding(8))
+    updates.frame = NSRect(origin: .zero, size: updates.fittingSize)
+    save(updates, "dashboard-update")
     let batteries = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
         ForEach(batteryPreviewStates(), id: \.0) { name, stats in
             VStack(alignment: .leading, spacing: 0) {

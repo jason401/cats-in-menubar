@@ -101,6 +101,7 @@ struct DashboardView: View {
     var openSettings: () -> Void
     var play: () -> Void
     var previewApps: [TidyApp]? = nil   // rendered previews only, without touching the saved settings
+    var previewUpdate: (available: String?, progress: UpdateProgress?)? = nil   // rendered previews only, instead of Updater.shared
 
     /// The stats switched on under Settings → Monitor → Show in the panel (GPU only where the driver reports it).
     private var stats: [DashboardStat] {
@@ -155,7 +156,11 @@ struct DashboardView: View {
             if s.thermal == .serious || s.thermal == .critical {
                 Label("Your Mac is running hot", systemImage: "thermometer.high").font(.caption).foregroundStyle(.orange)
             }
-            UpdateBanner(updater: Updater.shared)
+            if let update = previewUpdate {
+                UpdateSpace(available: update.available, progress: update.progress) {}
+            } else {
+                UpdateBanner(updater: Updater.shared)
+            }
             // The cats on one line, the app on the other.
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
@@ -346,15 +351,59 @@ struct DashboardDetailView: View {
 private struct UpdateBanner: View {
     @ObservedObject var updater: Updater
     var body: some View {
-        if let progress = updater.progress {
-            UpdateProgressBar(progress: progress)
-        } else if updater.available != nil {
-            HStack {
-                Label("New version available", systemImage: "arrow.down.circle.fill").font(.caption)
-                Spacer()
-                Button("Update Now") { updater.install() }.controlSize(.small).disabled(updater.checking || updater.installing)
+        UpdateSpace(available: updater.available, progress: updater.progress, busy: updater.checking || updater.installing) { updater.install() }
+    }
+}
+
+/// The update's own space above the buttons, laid out as in AI Illuminati's panel: a divider, the install's progress
+/// while it runs, a full-width "Install New Version (abc1234)" line, and a divider before the buttons, which never move.
+private struct UpdateSpace: View {
+    let available: String?
+    let progress: UpdateProgress?
+    var busy = false
+    let install: () -> Void
+    var body: some View {
+        // The line hides while an install runs and comes back under the red bar when one fails.
+        let next = available.flatMap { progress?.failed ?? true ? $0 : nil }
+        if progress != nil || next != nil {
+            VStack(alignment: .leading, spacing: 10) {
+                Divider()
+                if let progress { UpdateProgressBar(progress: progress) }
+                if let next {
+                    PanelLine(icon: "arrow.down.circle", text: "Install New Version (\(next.prefix(7)))", action: install).disabled(busy)
+                }
+                Divider()
             }
         }
+    }
+}
+
+/// A whole-line menu item, as AI Illuminati's PanelLine: a small grey glyph and the text, the full width clickable.
+private struct PanelLine: View {
+    let icon: String
+    let text: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 16)
+                Text(text).font(.system(size: 13)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelLineStyle())
+    }
+}
+
+/// AI Illuminati's plainHit: no chrome, dimmed while pressed or disabled.
+private struct PanelLineStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Hit(configuration: configuration) }
+    private struct Hit: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+        var body: some View { configuration.label.opacity(!enabled ? 0.4 : configuration.isPressed ? 0.6 : 1) }
     }
 }
 
