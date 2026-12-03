@@ -54,6 +54,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pendingLetOut = false
     var barHidden = false   // the cats went inside when the menu bar hid; they come back out when it returns
     var lastHeight: CGFloat = 0
+    /// The strip the cats play on when the user moved it (Settings > Show available space); nil = the whole menu bar.
+    var playground: Playground?
+    /// The strip in use now, fitted to the screen: the saved one or the whole menu bar.
+    var strip = Playground(left: 0, top: 0, width: 0)
+    var placedFrame: NSRect = .zero     // where the app last put the overlay
+    var barLayout: [Lane]?              // icons and the notch at the last good read, from the screen's left edge
+    var barNotch: Lane?
+    /// Moving or resizing the strip by hand: which part was pressed, the pointer then and the strip then.
+    var arranging: (grip: Playground.Grip, mouse: NSPoint, from: Playground)?
+    var arrangeHover: Playground.Grip?
     var suspended = false
     var hovering = false
     var monitorInterval = 0.0
@@ -128,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startTimers()
         scan()
         let updater = Updater.shared
-        updater.isBusy = { [weak self] in self?.habitatView?.dragging != nil || self?.habitatView?.lasering == true }
+        updater.isBusy = { [weak self] in self?.habitatView?.dragging != nil || self?.habitatView?.lasering == true || self?.arranging != nil }
         updater.start()
         if CommandLine.arguments.contains("--install-self") { updater.installSelf() }
         ScrollDirection.shared.apply()
@@ -178,7 +188,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.bool(forKey: Pref.cpuWheel) != wheelOn { setWheel(!wheelOn) }
         wheelLoaded = true
         updateFaceStream()
-        habitatView?.showLanes = model.debug
+        // Turning it off keeps the strip where it was let go.
+        if !model.debug { endArrange() }
+        if arranging == nil { playground = defaults.data(forKey: Pref.playground).flatMap { try? JSONDecoder().decode(Playground.self, from: $0) } }
+        habitatView?.showLanes = model.debug; habitatView?.arranging = model.debug
         system.wantsApps = defaults.integer(forKey: Pref.topApps) > 0 && (defaults.bool(forKey: Pref.showCPU) || defaults.bool(forKey: Pref.showMemory))
         system.wantsWiFi = defaults.bool(forKey: Pref.showNetwork)
         system.wantsGPU = defaults.bool(forKey: Pref.showGPU)
@@ -444,14 +457,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return Displays.mapRightAligned(rect, from: from, to: lastScreen)
     }
     /// Overlay x of the tower icon's center (with the wheel on, the tower is the image's right 18 pt).
+    /// On a strip the tower is not part of, just past the strip's nearer end.
     var towerX: Double? {
         guard let rect = towerRect, let overlay else { return nil }
-        return TowerIcon.towerCenterX(in: rect, wheel: wheelShown) - overlay.frame.minX
+        let x = TowerIcon.towerCenterX(in: rect, wheel: wheelShown) - overlay.frame.minX
+        return playground == nil ? x : strip.entrance(x)
     }
     /// Overlay x of the wheel's center, while the wheel shows in the menu bar.
     var wheelX: Double? {
         guard wheelShown, let rect = towerRect, let overlay else { return nil }
-        return TowerIcon.wheelCenterX(in: rect) - overlay.frame.minX
+        let x = TowerIcon.wheelCenterX(in: rect) - overlay.frame.minX
+        return playground == nil ? x : strip.entrance(x)
+    }
+    /// Our status item lies on the strip, so a held cat can be carried over to it and dropped in.
+    var iconsInReach: Bool {
+        guard playground != nil else { return true }
+        guard strip.onBar, let rect = towerRect, let overlay else { return false }
+        return rect.minX >= overlay.frame.minX && rect.maxX <= overlay.frame.maxX
     }
     /// The screen the cats are on now (mid-move, still the old one).
     var currentScreen: NSScreen? {
@@ -561,9 +583,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let dt = now - lastTick; lastTick = now
         // The tower slides whenever menu bar items to its right change width or come and go; auto rotation
         // walks cats in and out without a fresh callHome/letOut, so follow the icon every frame.
-        if let x = towerX, colony.homeX == nil || (0...(overlay?.frame.width ?? 0)).contains(x) { colony.homeX = x }
-        if !wheelShown { colony.wheelX = nil } else if let x = wheelX, colony.wheelX == nil || (0...(overlay?.frame.width ?? 0)).contains(x) { colony.wheelX = x }
-        if let rect = towerRect, let overlay { colony.ownItem = Lane(lower: rect.minX - overlay.frame.minX, upper: rect.maxX - overlay.frame.minX) }
+        // On a moved strip the tower and wheel are always just past one end of it.
+        if let x = towerX, colony.homeX == nil || playground != nil || (0...(overlay?.frame.width ?? 0)).contains(x) { colony.homeX = x }
+        if !wheelShown { colony.wheelX = nil } else if let x = wheelX, colony.wheelX == nil || playground != nil || (0...(overlay?.frame.width ?? 0)).contains(x) { colony.wheelX = x }
+        if let rect = towerRect, let overlay { colony.ownItem = iconsInReach ? Lane(lower: rect.minX - overlay.frame.minX, upper: rect.maxX - overlay.frame.minX) : nil }
         let dropReady = wheelShown && colony.wheelDropReady && habitatView?.wheelDropAllowed?() == true
         if dropReady != wheelDropShown { wheelDropShown = dropReady; stepWheel() }
         // Over the tower, ready to go in: the tower's door opens wide.
@@ -581,6 +604,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let overlay, let view = habitatView, overlay.isVisible else { return }
         let mouse = NSEvent.mouseLocation
         let inside = overlay.frame.contains(mouse)
+        if view.arranging {
+            // Show available space: the strip itself is picked up. Off the menu bar all of it; on the menu bar
+            // only the free space and the two ends, so the icons under it still open.
+            let x = mouse.x - overlay.frame.minX
+            let grip = inside ? Playground.grip(at: x, width: overlay.frame.width) : nil
+            let takes = grip != nil && (grip != .move || !strip.onBar || colony.lanes.contains { $0.contains(x) })
+            let catching = view.arrangeGrip != nil || takes
+            if overlay.ignoresMouseEvents == catching { overlay.ignoresMouseEvents = !catching }
+            let shown = view.arrangeGrip ?? (takes ? grip : nil)
+            if let shown { (shown == .move ? (view.arrangeGrip == nil ? NSCursor.openHand : NSCursor.closedHand) : NSCursor.resizeLeftRight).set() }
+            else if arrangeHover != nil { NSCursor.arrow.set() }
+            arrangeHover = shown; hovering = false
+            return
+        }
+        if arrangeHover != nil { arrangeHover = nil; NSCursor.arrow.set() }
         let overCat = inside && colony.catIndex(at: mouse.x - overlay.frame.minX) != nil
         let overCatAllowed = overCat && defaults.bool(forKey: Pref.allowDrag)
         // With the laser on, empty menu bar space takes the press too (nothing else uses it).
@@ -598,11 +636,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if moveTarget != nil, let shown = shownDisplay, Displays.screen(id: shown) == nil { overlay?.orderOut(nil); return }
         guard !suspended, !paused, let screen = currentScreen else { return }
         let frame = screen.frame
-        let height = Displays.barHeight(of: screen)
+        let barHeight = Displays.barHeight(of: screen)
+        let barShown = barHeight >= NSStatusBar.system.thickness - 2
+        // A strip off the menu bar keeps the menu bar's height, also while the menu bar is hidden.
+        let height = barShown ? barHeight : (lastHeight > 0 ? lastHeight : NSStatusBar.system.thickness)
+        let place = (playground ?? Playground(left: 0, top: 0, width: frame.width)).clamped(screenWidth: frame.width, screenHeight: frame.height, height: height)
         // A hidden/auto-hidden menu bar is deliberately not a playground.
         // While it is hidden (full-screen apps, auto-hide) the cats run home out of sight on the last layout,
-        // and come back out when it returns.
-        guard height >= NSStatusBar.system.thickness - 2 else {
+        // and come back out when it returns. A strip moved off the menu bar stays.
+        guard barShown || !place.onBar else {
             if !barHidden {
                 barHidden = true; habitatView?.endDrag()
                 if !model.catsAway, let x = colony.homeX ?? towerX { colony.callHome(at: x) }
@@ -610,40 +652,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlay?.orderOut(nil); model.status = "Cats are resting in the tower while the menu bar is hidden."; return
         }
         if barHidden { barHidden = false; pendingLetOut = !model.catsAway }
+        let target = place.rect(in: frame, height: height)
         if frame != lastScreen || height != lastHeight {
-            overlay?.close()
-            let panel = NSPanel(contentRect: NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            overlay?.close(); barLayout = nil; barNotch = nil
+            let panel = NSPanel(contentRect: target, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
             panel.ignoresMouseEvents = true
             panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
             panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             panel.hidesOnDeactivate = false
             panel.isMovable = false
-            let view = HabitatView(colony: colony, frame: NSRect(x: 0, y: 0, width: frame.width, height: height))
+            let view = HabitatView(colony: colony, frame: NSRect(origin: .zero, size: target.size))
             view.interactionEnded = { Updater.shared.resumeWhenIdle() }
             view.wheelDropAllowed = { [weak self] in
                 guard let self else { return false }
-                return self.wheelShown && !self.defaults.bool(forKey: Pref.fixedLineup)
+                return self.wheelShown && self.iconsInReach && !self.defaults.bool(forKey: Pref.fixedLineup)
                     && !self.paused && !self.suspended && !self.barHidden && !self.model.catsAway
                     && !self.model.shuffling && self.moveTarget == nil && self.overlay?.isVisible == true
             }
             // Keep my cats only fixes the lineup at launch, so a new cat by hand is still fine.
             view.towerDropAllowed = { [weak self] in
                 guard let self else { return false }
-                return !self.paused && !self.suspended && !self.barHidden && !self.model.catsAway
+                return self.iconsInReach && !self.paused && !self.suspended && !self.barHidden && !self.model.catsAway
                     && !self.model.shuffling && self.moveTarget == nil && self.overlay?.isVisible == true
             }
-            view.showLanes = model.debug
+            view.arrangeBegan = { [weak self] grip in self?.beginArrange(grip) }
+            view.arrangeMoved = { [weak self] in self?.continueArrange() }
+            view.arrangeEnded = { [weak self] in self?.endArrange() }
+            view.showLanes = model.debug; view.arranging = model.debug
             panel.contentView = view
             overlay = panel; habitatView = view; lastScreen = frame; lastHeight = height
         }
         // The window server can shift the overlay on its own (seen at 832 pt down the screen, the cats walking
-        // over windows) while the screen itself stays the same, so put it back on the menu bar every scan.
-        let bar = NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
-        if let overlay, overlay.frame != bar {
-            AppModel.log("Menu bar overlay had moved to y \(Int(overlay.frame.minY)); put it back on the menu bar")
-            overlay.setFrame(bar, display: true)
+        // over windows) while the screen itself stays the same, so put it back in its place every scan.
+        // A strip moved in Settings or put back on the menu bar: the cats keep their place on screen.
+        if let overlay, arranging == nil {
+            if overlay.frame != target {
+                if overlay.frame != placedFrame { AppModel.log("Menu bar overlay had moved to y \(Int(overlay.frame.minY)); put it back in its place") }
+                colony.shift(by: target.minX - overlay.frame.minX)
+                overlay.setFrame(target, display: true)
+            }
+            placedFrame = target; strip = place
         }
+        // Nothing to read on a hidden menu bar; a strip off it is all free space.
+        guard barShown else { placeLanes(reliable: true, message: ""); return }
         let generation = epoch
         let ownRect = towerRect
         let tidy = MenuBarTidy.shared
@@ -655,25 +707,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             guard generation == self.epoch, !self.paused, !self.suspended else { return }
             // An unreadable moment keeps the last good layout instead of making everyone vanish.
-            if !snapshot.reliable && !self.colony.lanes.isEmpty { self.model.status = "Using last layout · \(snapshot.message)"; return }
+            if !snapshot.reliable && !self.colony.lanes.isEmpty && self.strip.onBar { self.model.status = "Using last layout · \(snapshot.message)"; return }
             var obstacles = snapshot.obstacles
             var notch: Lane?
             if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
                 notch = Lane(lower: left.maxX - frame.minX, upper: right.minX - frame.minX)
                 obstacles.append(notch!)
             }
-            self.colony.tunnel = notch
-            let lanes = snapshot.reliable ? Habitat.freeLanes(width: frame.width, obstacles: obstacles) : []
-            self.colony.updateLanes(lanes)
-            // Just moved here: the cats come out of this screen's tower.
-            if self.pendingLetOut && !lanes.isEmpty, let x = self.towerX { self.colony.letOut(at: x); self.pendingLetOut = false }
-            self.model.status = lanes.isEmpty ? (snapshot.reliable ? "No room right now. Cats will return when space opens up." : snapshot.message) : "\(lanes.count) safe area(s) · \(Int(lanes.reduce(0) { $0 + $1.width })) pt available\(self.colony.tunnelEnds() == nil ? "" : " · notch tunnel open")"
-            let visible = self.colony.cats.filter(\.visible).count
-            self.model.catSummary = lanes.isEmpty ? (self.model.access ? "Waiting for empty space" : "Needs Accessibility access") :
-                "\(visible) cat\(visible == 1 ? "" : "s") · \(Int(lanes.reduce(0) { $0 + $1.width })) pt of room · \(self.model.power.label)"
-            self.habitatView?.needsDisplay = true
-            if lanes.isEmpty { self.overlay?.orderOut(nil) } else { self.overlay?.orderFrontRegardless() }
+            if snapshot.reliable { self.barLayout = obstacles; self.barNotch = notch } else if self.strip.onBar { self.barLayout = nil }
+            self.placeLanes(reliable: snapshot.reliable, message: snapshot.message)
         }
+    }
+    /// Free space on the strip from the last menu bar layout (none needed off the menu bar).
+    @discardableResult func refreshLanes() -> [Lane] {
+        let lanes = strip.lanes(obstacles: barLayout)
+        colony.tunnel = strip.onBar ? barNotch.map { Lane(lower: $0.lower - strip.left, upper: $0.upper - strip.left) } : nil
+        colony.updateLanes(lanes)
+        return lanes
+    }
+    func placeLanes(reliable: Bool, message: String) {
+        let lanes = refreshLanes()
+        // Just moved here: the cats come out of this screen's tower.
+        if pendingLetOut && !lanes.isEmpty, let x = towerX { colony.letOut(at: x); pendingLetOut = false }
+        let area = playground == nil ? "" : strip.onBar ? " · part of the menu bar" : " · off the menu bar"
+        model.status = lanes.isEmpty ? (reliable ? "No room right now. Cats will return when space opens up." : message) : "\(lanes.count) safe area(s) · \(Int(lanes.reduce(0) { $0 + $1.width })) pt available\(colony.tunnelEnds() == nil ? "" : " · notch tunnel open")\(area)"
+        let visible = colony.cats.filter(\.visible).count
+        model.catSummary = lanes.isEmpty ? (model.access ? "Waiting for empty space" : "Needs Accessibility access") :
+            "\(visible) cat\(visible == 1 ? "" : "s") · \(Int(lanes.reduce(0) { $0 + $1.width })) pt of room · \(model.power.label)"
+        habitatView?.needsDisplay = true
+        if lanes.isEmpty { overlay?.orderOut(nil) } else { overlay?.orderFrontRegardless() }
+    }
+    // MARK: Moving the strip by hand (while Show available space is on)
+    func beginArrange(_ grip: Playground.Grip) {
+        arranging = (grip, NSEvent.mouseLocation, strip)
+    }
+    /// Follows the pointer: the middle moves the strip (snapping onto the menu bar near the top), an end resizes it.
+    func continueArrange() {
+        guard let arranging, let overlay, lastScreen != .zero else { return }
+        let mouse = NSEvent.mouseLocation
+        let next = arranging.from.dragged(arranging.grip, dx: mouse.x - arranging.mouse.x, dy: arranging.mouse.y - mouse.y,
+                                          screenWidth: lastScreen.width, screenHeight: lastScreen.height, height: lastHeight)
+        guard next != strip else { return }
+        let rect = next.rect(in: lastScreen, height: lastHeight)
+        // Resizing leaves the cats where they are on screen; moving carries them along.
+        if arranging.grip != .move { colony.shift(by: rect.minX - overlay.frame.minX) }
+        overlay.setFrame(rect, display: false); placedFrame = rect; strip = next
+        refreshLanes()
+        habitatView?.needsDisplay = true
+    }
+    /// Let go: the strip is saved there (the whole menu bar again is no saved strip) and the menu bar read again.
+    func endArrange() {
+        guard arranging != nil else { return }
+        arranging = nil
+        let whole = strip == Playground(left: 0, top: 0, width: lastScreen.width)
+        playground = whole ? nil : strip
+        if let playground, let data = try? JSONEncoder().encode(playground) { defaults.set(data, forKey: Pref.playground) }
+        else { defaults.removeObject(forKey: Pref.playground) }
+        AppModel.log(whole ? "Play area: the whole menu bar" : "Play area: \(Int(strip.width)) pt wide, \(Int(strip.left)) pt from the left, \(strip.onBar ? "on the menu bar" : "\(Int(strip.top)) pt from the top")")
+        layoutChanged()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

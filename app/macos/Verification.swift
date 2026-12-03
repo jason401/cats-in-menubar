@@ -809,6 +809,7 @@ func runSelfTests() {
     testWheelBaton(expect)
     testWheelDrop(expect)
     testMenuBarTidy(expect)
+    testPlayground(expect)
     print("PASS: \(checks) assertions; 30,000 simulation steps with changing obstacles")
 }
 
@@ -2585,6 +2586,48 @@ func testWheelDrop(_ expect: (@autoclosure () -> Bool, String) -> Void) {
 
 }
 
+/// The strip moved by hand under Show available space: moving, resizing, snapping onto the menu bar,
+/// its free space and where the cats go in and out of the tower.
+func testPlayground(_ expect: (@autoclosure () -> Bool, String) -> Void) {
+    let w = 1512.0, h = 982.0, bar = 33.0
+    let whole = Playground(left: 0, top: 0, width: w)
+    expect(whole.dragged(.move, dx: 50, dy: 0, screenWidth: w, screenHeight: h, height: bar) == whole, "the whole menu bar cannot slide sideways")
+    let down = whole.dragged(.move, dx: 0, dy: 400, screenWidth: w, screenHeight: h, height: bar)
+    expect(down == Playground(left: 0, top: 400, width: w) && !down.onBar, "dragged down off the menu bar")
+    expect(down.dragged(.move, dx: 0, dy: 5000, screenWidth: w, screenHeight: h, height: bar).top == h - bar, "stays on the screen at the bottom")
+    expect(down.dragged(.move, dx: 0, dy: -390, screenWidth: w, screenHeight: h, height: bar).onBar, "let go near the top: back on the menu bar")
+    expect(down.dragged(.move, dx: 0, dy: -380, screenWidth: w, screenHeight: h, height: bar).top == 20, "farther down it stays off the menu bar")
+    let narrow = down.dragged(.left, dx: 600, screenWidth: w, screenHeight: h, height: bar)
+    expect(narrow == Playground(left: 600, top: 400, width: w - 600), "the left end resizes and keeps the right end")
+    expect(narrow.dragged(.right, dx: -5000, screenWidth: w, screenHeight: h, height: bar).width == Playground.minWidth, "never narrower than room for a cat")
+    expect(narrow.dragged(.left, dx: 5000, screenWidth: w, screenHeight: h, height: bar) == Playground(left: w - Playground.minWidth, top: 400, width: Playground.minWidth), "the left end stops short of the right one")
+    let small = Playground(left: 600, top: 400, width: 300)
+    expect(small.dragged(.move, dx: 5000, dy: 0, screenWidth: w, screenHeight: h, height: bar).left == w - 300, "moved past the right edge it stops at the edge")
+    expect(small.dragged(.right, dx: 5000, screenWidth: w, screenHeight: h, height: bar).width == w - 600, "the right end stops at the screen edge")
+    expect(Playground.grip(at: 3, width: 300) == .left && Playground.grip(at: 297, width: 300) == .right && Playground.grip(at: 150, width: 300) == .move, "the ends resize, the middle moves")
+    let rect = small.rect(in: CGRect(x: 1512, y: -200, width: w, height: h), height: bar)
+    expect(rect == CGRect(x: 1512 + 600, y: -200 + h - 400 - bar, width: 300, height: bar), "screen rect from the screen's top left: \(rect)")
+    expect(whole.rect(in: CGRect(x: 0, y: 0, width: w, height: h), height: bar) == CGRect(x: 0, y: h - bar, width: w, height: bar), "the whole menu bar")
+    // Free space: icons count only on the menu bar, in the strip's own coordinates.
+    let icons = [Lane(lower: 0, upper: 300), Lane(lower: 900, upper: 1512)]
+    expect(whole.lanes(obstacles: icons) == Habitat.freeLanes(width: w, obstacles: icons), "the whole menu bar is unchanged")
+    let partBar = Playground(left: 500, top: 0, width: 300)
+    expect(partBar.lanes(obstacles: icons) == [Lane(lower: 0, upper: 300)], "part of the menu bar: only its own stretch")
+    expect(Playground(left: 200, top: 0, width: 300).lanes(obstacles: icons) == [Lane(lower: 108, upper: 300)], "an icon at the strip's end is still in the way")
+    expect(partBar.lanes(obstacles: nil).isEmpty, "an unreadable menu bar leaves no room on it")
+    expect(small.lanes(obstacles: nil) == [Lane(lower: 0, upper: 300)], "off the menu bar the whole strip is free")
+    // In and out of the tower: on a strip it is not on, just past the nearer end.
+    expect(partBar.entrance(150) == 150, "tower on the strip")
+    expect(partBar.entrance(900) == 300 + Playground.offstage && partBar.entrance(-50) == -Playground.offstage, "tower past an end")
+    expect(small.entrance(250) == 300 + Playground.offstage && small.entrance(50) == -Playground.offstage, "off the menu bar: the nearer end")
+    // Resizing from the left keeps everyone where they are on screen.
+    let colony = Colony(count: 1)
+    colony.cats[0].x = 200; colony.cats[0].destination = 220; colony.homeX = 400; colony.lanes = [Lane(lower: 0, upper: 300)]
+    colony.shift(by: 50)
+    expect(colony.cats[0].x == 150 && colony.cats[0].destination == 170 && colony.homeX == 350 && colony.lanes == [Lane(lower: -50, upper: 250)], "shift keeps screen places")
+    let saved = try? JSONDecoder().decode(Playground.self, from: JSONEncoder().encode(small))
+    expect(saved == small, "the strip is saved and read back")
+}
 func testMenuBarTidy(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(FileManager.default.fileExists(atPath: Bundle.main.resourceURL!.appendingPathComponent("MIT-HiddenBar.txt").path),
            "Hidden Bar's MIT license ships inside the app with the code taken from it")

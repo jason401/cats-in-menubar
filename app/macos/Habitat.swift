@@ -28,6 +28,64 @@ enum Habitat {
     }
 }
 
+/// Where the cats play when it is not the whole menu bar: a strip the user moved or resized while
+/// "Show available space" was on. Kept from the screen's top left, so it follows a menu bar height change.
+/// On the menu bar (`top` 0) the icons there are still in the way; anywhere else the whole strip is free.
+struct Playground: Codable, Equatable {
+    var left: Double    // from the screen's left edge
+    var top: Double     // from the screen's top edge down to the strip's top; 0 = on the menu bar
+    var width: Double
+    static let minWidth = 120.0
+    static let snap = 14.0      // a strip let go this close to the top goes back onto the menu bar
+    static let grip = 8.0       // either end this wide resizes; the rest moves the strip
+    static let offstage = 40.0  // a tower or wheel outside the strip: cats run this far past its end, out of sight
+    enum Grip: Equatable { case move, left, right }
+    var onBar: Bool { top == 0 }
+    /// Fits on a screen of this size, and snaps onto the menu bar near the top.
+    func clamped(screenWidth: Double, screenHeight: Double, height: Double) -> Playground {
+        let width = min(max(Self.minWidth, self.width), screenWidth)
+        let top = min(max(0, self.top), max(0, screenHeight - height))
+        return Playground(left: min(max(0, left), screenWidth - width), top: top < Self.snap ? 0 : top, width: width)
+    }
+    /// Screen rectangle (AppKit, y up) of the strip on a screen with this frame.
+    func rect(in screen: CGRect, height: Double) -> CGRect {
+        let place = clamped(screenWidth: screen.width, screenHeight: screen.height, height: height)
+        return CGRect(x: screen.minX + place.left, y: screen.maxY - place.top - height, width: place.width, height: height)
+    }
+    static func grip(at x: Double, width: Double) -> Grip {
+        let reach = min(grip, width / 4)
+        return x <= reach ? .left : x >= width - reach ? .right : .move
+    }
+    /// The strip after dragging `grip` by (`dx` right, `dy` down) from where it was at the press.
+    func dragged(_ grip: Grip, dx: Double, dy: Double = 0, screenWidth: Double, screenHeight: Double, height: Double) -> Playground {
+        var next = self
+        switch grip {
+        case .move:
+            next.left += dx; next.top += dy
+        case .left:
+            let right = left + width
+            next.left = min(max(0, left + dx), right - Self.minWidth); next.width = right - next.left
+        case .right:
+            next.width = min(max(Self.minWidth, width + dx), screenWidth - left)
+        }
+        return next.clamped(screenWidth: screenWidth, screenHeight: screenHeight, height: height)
+    }
+    /// Free space in strip coordinates. `obstacles` (menu bar icons and the notch, from the screen's left edge)
+    /// only count on the menu bar; nil there means the layout could not be read.
+    func lanes(obstacles: [Lane]?) -> [Lane] {
+        guard onBar else { return Habitat.freeLanes(width: width, obstacles: []) }
+        guard let obstacles else { return [] }
+        return Habitat.freeLanes(width: width, obstacles: obstacles.map { Lane(lower: $0.lower - left, upper: $0.upper - left) })
+    }
+    /// Where the cats go in and out of an icon at strip x `x` (the tower or the wheel). Off the menu bar,
+    /// or past the strip's ends, that is just past the nearer end: they run off the strip and out of sight.
+    func entrance(_ x: Double) -> Double {
+        if onBar && x >= 0 && x <= width { return x }
+        let leftSide = x < 0 || (x <= width && x < width / 2)
+        return leftSide ? -Self.offstage : width + Self.offstage
+    }
+}
+
 enum CatAction: String, CaseIterable {
     case sitting, walking, sleeping, grooming, playing, chasing
     case running, stalking, pouncing, stretching, loafing, held
@@ -911,6 +969,18 @@ final class Colony {
             if joined.contains(cats[i].x, margin: cats[i].radius) { return joined }
         }
         return lanes.first { $0.contains(cats[i].x, margin: cats[i].radius) }
+    }
+    /// The strip's left end moved by `dx` on screen: everything keeps its place on screen.
+    func shift(by dx: Double) {
+        guard dx != 0 else { return }
+        func moved(_ lane: Lane) -> Lane { Lane(lower: lane.lower - dx, upper: lane.upper - dx) }
+        for i in cats.indices {
+            cats[i].x -= dx; cats[i].destination -= dx; cats[i].target -= dx
+            cats[i].hopFrom -= dx; cats[i].hopTo -= dx; cats[i].carryFrom = cats[i].carryFrom.map(moved)
+        }
+        if var toy = ball { toy.x -= dx; toy.lane = moved(toy.lane); ball = toy }
+        homeX = homeX.map { $0 - dx }; wheelX = wheelX.map { $0 - dx }
+        ownItem = ownItem.map(moved); tunnel = tunnel.map(moved); lanes = lanes.map(moved)
     }
     func catIndex(at x: Double) -> Int? {
         guard !walkingHome else { return nil }

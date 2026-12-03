@@ -365,6 +365,12 @@ final class HabitatView: NSView {
     let colony: Colony
     private let defaults: UserDefaults
     var showLanes = false
+    /// Show available space is on: a press picks up the strip itself (`Playground.grip`), not a cat.
+    var arranging = false { didSet { if arranging != oldValue { arrangeGrip = nil; needsDisplay = true } } }
+    private(set) var arrangeGrip: Playground.Grip?
+    var arrangeBegan: ((Playground.Grip) -> Void)?
+    var arrangeMoved: (() -> Void)?
+    var arrangeEnded: (() -> Void)?
     private(set) var dragging: Int?
     private(set) var lasering = false
     var interactionEnded: (() -> Void)?
@@ -446,6 +452,12 @@ final class HabitatView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if arranging {
+            let grip = Playground.grip(at: point.x, width: bounds.width)
+            arrangeGrip = grip; arrangeBegan?(grip)
+            (grip == .move ? NSCursor.closedHand : NSCursor.resizeLeftRight).set()
+            return
+        }
         let canDrag = defaults.bool(forKey: Pref.allowDrag)
         guard canDrag, let i = colony.catIndex(at: point.x) else {
             // Empty menu bar space: press and hold for the laser pointer.
@@ -456,6 +468,7 @@ final class HabitatView: NSView {
         colony.grab(i); colony.drag(i, to: point.x, dt: 1.0 / 30); NSCursor.closedHand.set(); needsDisplay = true
     }
     override func mouseDragged(with event: NSEvent) {
+        if arrangeGrip != nil { arrangeMoved?(); return }
         if lasering { colony.laser(at: convert(event.locationInWindow, from: nil).x); return }
         guard let i = dragging else { return }
         let point = convert(event.locationInWindow, from: nil)
@@ -463,6 +476,7 @@ final class HabitatView: NSView {
         lastDrag = event.timestamp; needsDisplay = true
     }
     override func mouseUp(with event: NSEvent) {
+        if arrangeGrip != nil { arrangeGrip = nil; arrangeEnded?(); return }
         // Let go on an icon: the wheel takes a turn, the tower trades the cat for another (where the app
         // allows it), elsewhere the cat settles.
         if let i = dragging {
@@ -481,6 +495,16 @@ final class HabitatView: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if arranging {
+            // The strip's outline, with a grip at each end for resizing.
+            NSColor.systemMint.withAlphaComponent(0.7).setStroke()
+            let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            outline.lineWidth = 1; outline.setLineDash([4, 3], count: 2, phase: 0); outline.stroke()
+            NSColor.systemMint.withAlphaComponent(arrangeGrip == nil ? 0.7 : 0.95).setFill()
+            for x in [2.0, bounds.width - 5] {
+                NSBezierPath(roundedRect: NSRect(x: x, y: bounds.midY - 6, width: 3, height: 12), xRadius: 1.5, yRadius: 1.5).fill()
+            }
+        }
         guard !colony.lanes.isEmpty else { return }
         NSGraphicsContext.saveGraphicsState()
         let clip = NSBezierPath()

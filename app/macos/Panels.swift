@@ -37,6 +37,7 @@ enum Pref {
     static let quitOnClose = "quitOnClose"             // picked apps quit when their last window closes (QuitOnClose)
     static let quitOnCloseApps = "quitOnCloseApps"     // picked bundle ids: the only apps that quit, none by default
     static let panelOnHover = "panelOnHover"           // resting the pointer on the icon opens the panel (DashboardPanel)
+    static let playground = "playground"               // a strip the cats play on instead of the whole menu bar (Playground JSON)
     static let defaults: [String: Any] = [
         count: 3, fixedLineup: false, rotate: false, rotatePace: 1, paused: false, quiet: false, activity: 1, adaptivePower: true, allowDrag: true,
         nightQuiet: false, nightFrom: 23, nightTo: 7, interval: 2.0, topApps: 2, toyColor: -1, laser: true, scrollReverse: false, display: "",
@@ -1234,6 +1235,7 @@ struct CatsTab: View {
     @AppStorage(Pref.nightQuiet) private var nightQuiet = false
     @AppStorage(Pref.nightFrom) private var nightFrom = 23
     @AppStorage(Pref.nightTo) private var nightTo = 7
+    @AppStorage(Pref.playground) private var playground: Data?
     @AppStorage(Pref.toyColor) private var toyColor = -1
     var body: some View {
         SettingsPage {
@@ -1366,8 +1368,14 @@ struct CatsTab: View {
                 }
             }
             SettingsCard(title: "Troubleshooting") {
-                SettingsRow(title: "Show available space", info: "Tints the empty menu bar space the cats may use.") {
+                SettingsRow(title: "Show available space", info: "Tints the space the cats may use. While on, drag it anywhere on the screen or drag either end to resize it; let go near the top and it goes back onto the menu bar. Turn it off to keep it there.") {
                     SettingsSwitch(title: "Show available space", isOn: $model.debug)
+                }
+                if playground != nil {
+                    Divider()
+                    SettingsRow(title: "Play area", info: "The cats play on the strip you moved instead of the whole menu bar.") {
+                        SettingsAction(title: "Back to menu bar") { playground = nil }
+                    }
                 }
                 Divider()
                 SettingsRow(title: "Log") {
