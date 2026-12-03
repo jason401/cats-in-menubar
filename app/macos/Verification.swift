@@ -2639,6 +2639,57 @@ func testPlayground(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(colony.cats[0].x == 150 && colony.cats[0].destination == 170 && colony.homeX == 350 && colony.lanes == [Lane(lower: -50, upper: 250)], "shift keeps screen places")
     let saved = try? JSONDecoder().decode(Playground.self, from: JSONEncoder().encode(small))
     expect(saved == small, "the strip is saved and read back")
+
+    // Model AppKit accepting a fractional frame request and returning a rounded frame.
+    final class RoundedOverlay: NSPanel {
+        private(set) var placementCount = 0
+        override func setFrame(_ frame: NSRect, display: Bool) {
+            placementCount += 1
+            super.setFrame(NSRect(x: frame.minX.rounded(.down), y: frame.minY.rounded(.down),
+                                  width: frame.width.rounded(.down), height: frame.height), display: display)
+        }
+    }
+    _ = NSApplication.shared
+    let screen = NSRect(x: 0, y: 0, width: w, height: h)
+    let fractional = Playground(left: 143.60546875, top: h - bar, width: 398.796875)
+    let target = fractional.rect(in: screen, height: bar)
+    let panel = RoundedOverlay(contentRect: target, styleMask: [.borderless], backing: .buffered, defer: false)
+    panel.isReleasedWhenClosed = false
+    defer { panel.close() }
+    panel.setFrame(target, display: false)
+    let app = AppDelegate()
+    app.strip = fractional
+    app.placedFrame = panel.frame
+    let edge = app.colony
+    edge.setCount(1)
+    edge.random = { 0.8 }
+    edge.cats[0] = Cat(x: Habitat.catRadius + 0.25, destination: Habitat.catRadius + 0.25, remaining: 0.5, visible: true, coat: 0)
+    let initialPlacements = panel.placementCount
+    for _ in 0..<10 {
+        app.placeOverlay(panel, at: fractional, frame: target, keepCatsOnScreen: true)
+        edge.updateLanes(fractional.lanes(obstacles: nil))
+        for _ in 0..<25 { edge.step(1.0 / 30) }
+    }
+    expect(edge.cats[0].x > edge.cats[0].radius + 20 && !edge.cats[0].dangling,
+           "periodic placement of a fractional strip leaves a cat free to walk away from the edge")
+    expect(panel.placementCount == initialPlacements, "AppKit's rounded frame is not placed again on each scan")
+
+    let settledFrame = panel.frame
+    let localX = edge.cats[0].x
+    panel.setFrame(target.offsetBy(dx: 64, dy: 100), display: false)
+    app.placeOverlay(panel, at: fractional, frame: target, keepCatsOnScreen: true)
+    expect(panel.frame == settledFrame && edge.cats[0].x == localX,
+           "restoring a displaced overlay puts back the whole strip, cats included")
+
+    let resized = fractional.dragged(.left, dx: 40, screenWidth: w, screenHeight: h, height: bar)
+    app.placeOverlay(panel, at: resized, frame: resized.rect(in: screen, height: bar), keepCatsOnScreen: true)
+    expect(abs(panel.frame.minX + edge.cats[0].x - (settledFrame.minX + localX)) < 0.001,
+           "dragging the left grip keeps the cat's screen position")
+    let xAfterResize = edge.cats[0].x
+    let moved = resized.dragged(.move, dx: 30, dy: -20, screenWidth: w, screenHeight: h, height: bar)
+    app.placeOverlay(panel, at: moved, frame: moved.rect(in: screen, height: bar), keepCatsOnScreen: false)
+    expect(edge.cats[0].x == xAfterResize && panel.frame.minX == settledFrame.minX + 70,
+           "moving the whole strip carries the cat with it")
 }
 func testMenuBarTidy(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(FileManager.default.fileExists(atPath: Bundle.main.resourceURL!.appendingPathComponent("MIT-HiddenBar.txt").path),

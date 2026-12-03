@@ -58,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var playground: Playground?
     /// The strip in use now, fitted to the screen: the saved one or the whole menu bar.
     var strip = Playground(left: 0, top: 0, width: 0)
-    var placedFrame: NSRect = .zero     // where the app last put the overlay
+    var placedFrame: NSRect = .zero     // the actual frame AppKit gave the overlay at its last placement
     var barLayout: [Lane]?              // icons and the notch at the last good read, from the screen's left edge
     var barNotch: Lane?
     /// Moving or resizing the strip by hand: which part was pressed, the pointer then and the strip then.
@@ -681,18 +681,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.arrangeEnded = { [weak self] in self?.endArrange() }
             view.showLanes = model.debug; view.arranging = model.debug
             panel.contentView = view
+            if panel.frame != target { panel.setFrame(target, display: false) }
+            placedFrame = panel.frame; strip = place
             overlay = panel; habitatView = view; lastScreen = frame; lastHeight = height
         }
         // The window server can shift the overlay on its own (seen at 832 pt down the screen, the cats walking
         // over windows) while the screen itself stays the same, so put it back in its place every scan.
         // A strip moved in Settings or put back on the menu bar: the cats keep their place on screen.
         if let overlay, arranging == nil {
-            if overlay.frame != target {
-                if overlay.frame != placedFrame { AppModel.log("Menu bar overlay had moved to y \(Int(overlay.frame.minY)); put it back in its place") }
-                colony.shift(by: target.minX - overlay.frame.minX)
-                overlay.setFrame(target, display: true)
+            if overlay.frame != placedFrame {
+                AppModel.log("Menu bar overlay had moved to y \(Int(overlay.frame.minY)); put it back in its place")
             }
-            placedFrame = target; strip = place
+            placeOverlay(overlay, at: place, frame: target, keepCatsOnScreen: true)
         }
         // Nothing to read on a hidden menu bar; a strip off it is all free space.
         guard barShown else { placeLanes(reliable: true, message: ""); return }
@@ -737,6 +737,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         habitatView?.needsDisplay = true
         if lanes.isEmpty { overlay?.orderOut(nil) } else { overlay?.orderFrontRegardless() }
     }
+    func placeOverlay(_ panel: NSPanel, at place: Playground, frame: NSRect, keepCatsOnScreen: Bool) {
+        let stripChanged = place != strip
+        guard stripChanged || panel.frame != placedFrame else { return }
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        let actual = panel.frame
+        // AppKit can round the requested frame. Only changes to the strip move the colony's local origin.
+        if stripChanged && keepCatsOnScreen {
+            colony.shift(by: actual.minX - placedFrame.minX)
+        }
+        placedFrame = actual; strip = place
+    }
     // MARK: Moving the strip by hand (while Show available space is on)
     func beginArrange(_ grip: Playground.Grip) {
         arranging = (grip, NSEvent.mouseLocation, strip)
@@ -750,8 +761,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard next != strip else { return }
         let rect = next.rect(in: lastScreen, height: lastHeight)
         // Resizing leaves the cats where they are on screen; moving carries them along.
-        if arranging.grip != .move { colony.shift(by: rect.minX - overlay.frame.minX) }
-        overlay.setFrame(rect, display: false); placedFrame = rect; strip = next
+        placeOverlay(overlay, at: next, frame: rect, keepCatsOnScreen: arranging.grip != .move)
         refreshLanes()
         habitatView?.needsDisplay = true
     }
