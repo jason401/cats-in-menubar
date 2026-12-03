@@ -70,6 +70,11 @@ struct Playground: Codable, Equatable {
         }
         return next.clamped(screenWidth: screenWidth, screenHeight: screenHeight, height: height)
     }
+    /// An empty saved placement uses the whole menu bar and follows its changing free space.
+    func savedAfterDrag(from start: Playground, screenWidth: Double) -> Playground? {
+        if onBar && (!start.onBar || (left == 0 && width == screenWidth)) { return nil }
+        return self
+    }
     /// Free space in strip coordinates. `obstacles` (menu bar icons and the notch, from the screen's left edge)
     /// only count on the menu bar; nil there means the layout could not be read.
     func lanes(obstacles: [Lane]?) -> [Lane] {

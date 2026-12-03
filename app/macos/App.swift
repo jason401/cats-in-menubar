@@ -692,7 +692,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if overlay.frame != placedFrame {
                 AppModel.log("Menu bar overlay had moved to y \(Int(overlay.frame.minY)); put it back in its place")
             }
+            let stripChanged = place != strip
             placeOverlay(overlay, at: place, frame: target, keepCatsOnScreen: true)
+            if stripChanged { refreshLanes() }
         }
         // Nothing to read on a hidden menu bar; a strip off it is all free space.
         guard barShown else { placeLanes(reliable: true, message: ""); return }
@@ -735,7 +737,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.catSummary = lanes.isEmpty ? (model.access ? "Waiting for empty space" : "Needs Accessibility access") :
             "\(visible) cat\(visible == 1 ? "" : "s") · \(Int(lanes.reduce(0) { $0 + $1.width })) pt of room · \(model.power.label)"
         habitatView?.needsDisplay = true
-        if lanes.isEmpty { overlay?.orderOut(nil) } else { overlay?.orderFrontRegardless() }
+        if lanes.isEmpty && arranging == nil { overlay?.orderOut(nil) } else { overlay?.orderFrontRegardless() }
     }
     func placeOverlay(_ panel: NSPanel, at place: Playground, frame: NSRect, keepCatsOnScreen: Bool) {
         let stripChanged = place != strip
@@ -765,15 +767,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshLanes()
         habitatView?.needsDisplay = true
     }
-    /// Let go: the strip is saved there (the whole menu bar again is no saved strip) and the menu bar read again.
+    /// Returning from off the menu bar restores the automatic play area.
     func endArrange() {
-        guard arranging != nil else { return }
+        guard let drag = arranging else { return }
         arranging = nil
-        let whole = strip == Playground(left: 0, top: 0, width: lastScreen.width)
-        playground = whole ? nil : strip
-        if let playground, let data = try? JSONEncoder().encode(playground) { defaults.set(data, forKey: Pref.playground) }
-        else { defaults.removeObject(forKey: Pref.playground) }
-        AppModel.log(whole ? "Play area: the whole menu bar" : "Play area: \(Int(strip.width)) pt wide, \(Int(strip.left)) pt from the left, \(strip.onBar ? "on the menu bar" : "\(Int(strip.top)) pt from the top")")
+        playground = strip.savedAfterDrag(from: drag.from, screenWidth: lastScreen.width)
+        if let playground {
+            if let data = try? JSONEncoder().encode(playground) { defaults.set(data, forKey: Pref.playground) }
+            AppModel.log("Play area: \(Int(playground.width)) pt wide, \(Int(playground.left)) pt from the left, \(playground.onBar ? "on the menu bar" : "\(Int(playground.top)) pt from the top")")
+        } else {
+            defaults.removeObject(forKey: Pref.playground)
+            AppModel.log("Play area: the whole menu bar")
+        }
         layoutChanged()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return true }

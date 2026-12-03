@@ -2625,6 +2625,16 @@ func testPlayground(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(whole.lanes(obstacles: icons) == Habitat.freeLanes(width: w, obstacles: icons), "the whole menu bar is unchanged")
     let partBar = Playground(left: 500, top: 0, width: 300)
     expect(partBar.lanes(obstacles: icons) == [Lane(lower: 0, upper: 300)], "part of the menu bar: only its own stretch")
+    let docked = small.dragged(.move, dx: 0, dy: -390, screenWidth: w, screenHeight: h, height: bar)
+    expect(docked.onBar && docked.width == small.width && docked.savedAfterDrag(from: small, screenWidth: w) == nil,
+           "dropping a narrower strip back onto the menu bar restores automatic width")
+    expect(docked.savedAfterDrag(from: docked, screenWidth: w) == docked,
+           "an already saved menu bar segment stays put on a click")
+    let resizedBar = partBar.dragged(.right, dx: 60, screenWidth: w, screenHeight: h, height: bar)
+    expect(resizedBar.savedAfterDrag(from: partBar, screenWidth: w) == resizedBar,
+           "resizing on the menu bar still saves a custom segment")
+    expect(small.savedAfterDrag(from: down, screenWidth: w) == small && whole.savedAfterDrag(from: partBar, screenWidth: w) == nil,
+           "an off-bar strip is saved and the whole menu bar needs no saved placement")
     expect(Playground(left: 200, top: 0, width: 300).lanes(obstacles: icons) == [Lane(lower: 108, upper: 300)], "an icon at the strip's end is still in the way")
     expect(partBar.lanes(obstacles: nil).isEmpty, "an unreadable menu bar leaves no room on it")
     expect(small.lanes(obstacles: nil) == [Lane(lower: 0, upper: 300)], "off the menu bar the whole strip is free")

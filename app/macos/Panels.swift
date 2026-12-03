@@ -1368,7 +1368,7 @@ struct CatsTab: View {
                 }
             }
             SettingsCard(title: "Troubleshooting") {
-                SettingsRow(title: "Show available space", info: "Tints the space the cats may use. While on, drag it anywhere on the screen or drag either end to resize it; let go near the top and it goes back onto the menu bar. Turn it off to keep it there.") {
+                SettingsRow(title: "Show available space", info: "Tints the space the cats may use. Drag the area to move it or drag either end to resize it. Drop it back onto the menu bar to use all available space there again. Turn this off to lock the area in place.") {
                     SettingsSwitch(title: "Show available space", isOn: $model.debug)
                 }
                 if playground != nil {
