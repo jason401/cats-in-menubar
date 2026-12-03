@@ -46,11 +46,27 @@ enum Permission: CaseIterable {
         }
     }
 
-    var uses: String {
+    /// What macOS lets the app do once this is on.
+    var allows: String {
         switch self {
-        case .accessibility: "The cats use it to find free menu bar space, as do Finder shortcuts, Quit on close, Scroll direction and Tidy menu bar."
-        case .finder: "Finder shortcuts ask Finder for the selected items and the folder to paste into."
-        case .location: "Only to show the Wi-Fi name in the panel (a macOS rule). Your location is never read."
+        case .accessibility: "Lets the app read other apps' windows and menu bar items, and see or change keys, clicks and scrolling."
+        case .finder: "Lets the app send commands to Finder (Apple Events)."
+        case .location: "macOS shows the Wi-Fi name only to apps with location access. Your location is never read."
+        }
+    }
+
+    /// Each feature of this app that needs it, and what for.
+    var features: [(name: String, use: String)] {
+        switch self {
+        case .accessibility: [
+            ("Cats", "find free menu bar space to walk in"),
+            ("Finder shortcuts", "catch ⌘X, ⌘C and ⌘V"),
+            ("Quit on close", "see an app's last window close"),
+            ("Scroll direction", "set the direction of each trackpad and mouse"),
+            ("Tidy menu bar", "open apps moved to the panel"),
+        ]
+        case .finder: [("Finder shortcuts", "get the selected items and the folder to paste into")]
+        case .location: [("Panel", "show the Wi-Fi name")]
         }
     }
 
@@ -61,7 +77,10 @@ enum Permission: CaseIterable {
         state == .notAsked || (self == .accessibility && state != .allowed)
     }
 
-    var info: String { uses + "\n\nTurn it on or off in " + place() + "." }
+    var info: String {
+        allows + "\n\nUsed for:\n" + features.map { "• \($0.name): \($0.use)" }.joined(separator: "\n")
+            + "\n\nTurn it on or off in " + place() + "."
+    }
 }
 
 /// Live state of the permissions in General settings. Accessibility comes from `AppModel.access`.

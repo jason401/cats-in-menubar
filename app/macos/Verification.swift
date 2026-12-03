@@ -1302,6 +1302,9 @@ func testPermissions(_ expect: (@autoclosure () -> Bool, String) -> Void) {
            "a refused permission opens Settings, since macOS will not ask again; Accessibility asks and opens the page")
     expect(Permission.accessibility.place(macOS: 27).hasSuffix("Device Control and Data Access")
            && Permission.accessibility.place(macOS: 15).hasSuffix("› Accessibility"), "the Accessibility page goes by its macOS 27 name")
+    expect(Permission.allCases.allSatisfy { p in !p.features.isEmpty && p.features.allSatisfy { p.info.contains("• \($0.name): ") } }
+           && Permission.accessibility.features.map(\.name) == ["Cats", "Finder shortcuts", "Quit on close", "Scroll direction", "Tidy menu bar"],
+           "each permission's info lists the features that use it")
 }
 
 /// Fixed GPU states for tests and previews.
