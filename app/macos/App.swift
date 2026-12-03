@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePanel)
         setUpDashboard()
-        WiFiNamePermission.shared.changed = { [weak self] in self?.system.sample() }
+        WiFiNamePermission.shared.changed = { [weak self] in self?.system.sample(); Permissions.shared.refresh() }
         AppModel.log("Launched pid \(ProcessInfo.processInfo.processIdentifier), Accessibility: \(MenuBarMonitor.trusted)")
         model.changed = { [weak self] in self?.applyOptions() }
         model.play = { [weak self] in self?.play() }

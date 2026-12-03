@@ -802,6 +802,7 @@ func runSelfTests() {
     testSensors(expect)
     testFinderKeys(expect)
     testQuitOnClose(expect)
+    testPermissions(expect)
     testPanelHover(expect)
     testWheel(expect)
     testFaceStream(expect)
@@ -1284,6 +1285,23 @@ func testQuitOnClose(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(SettingsWindowController.tabs.map(\.0) == ["General", "Cats", "Monitor", "Accessibility"], "tabs run General, Cats, Monitor, then Accessibility (scroll and menu bar settings live there)")
     expect(AppPicker.summary(0) == "None" && AppPicker.summary(1) == "1 app" && AppPicker.summary(4) == "4 apps", "app lists show how many are picked")
     expect(ScrollSourcesList.summary(0) == "None yet" && ScrollSourcesList.summary(1) == "1 source" && ScrollSourcesList.summary(3) == "3 sources", "the scroll row counts its sources")
+}
+
+func testPermissions(_ expect: (@autoclosure () -> Bool, String) -> Void) {
+    expect(Permissions.state(finder: noErr) == .allowed && Permissions.state(finder: -1743) == .denied
+           && Permissions.state(finder: -1744) == .notAsked && Permissions.state(finder: -600) == .unknown,
+           "Finder's Automation answer reads as allowed, not allowed, not asked, or unknown when Finder is not running")
+    expect(Permissions.state(.authorizedAlways) == .allowed && Permissions.state(.denied) == .denied
+           && Permissions.state(.restricted) == .denied && Permissions.state(.notDetermined) == .notAsked, "Location states map")
+    expect(Permission.accessibility.pane == "com.apple.preference.security?Privacy_Accessibility"
+           && Permission.finder.pane == "com.apple.preference.security?Privacy_Automation"
+           && Permission.location.pane == "com.apple.preference.security?Privacy_LocationServices"
+           && Permissions.everything == "com.apple.preference.security?Privacy", "each row opens its own Privacy & Security page")
+    expect(Permission.allCases.allSatisfy { !$0.asks(.allowed) && $0.asks(.notAsked) }, "an allowed permission opens Settings, an unanswered one asks")
+    expect(!Permission.finder.asks(.denied) && !Permission.location.asks(.denied) && Permission.accessibility.asks(.denied),
+           "a refused permission opens Settings, since macOS will not ask again; Accessibility asks and opens the page")
+    expect(Permission.accessibility.place(macOS: 27).hasSuffix("Device Control and Data Access")
+           && Permission.accessibility.place(macOS: 15).hasSuffix("› Accessibility"), "the Accessibility page goes by its macOS 27 name")
 }
 
 /// Fixed GPU states for tests and previews.

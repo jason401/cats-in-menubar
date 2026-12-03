@@ -1013,6 +1013,7 @@ struct GeneralTab: View {
                     SettingsSwitch(title: "Open on hover", isOn: $panelOnHover)
                 }
             }
+            PermissionsCard(model: model, permissions: Permissions.shared)
             UpdatesCard(updater: Updater.shared)
             SettingsCard(title: "Folders") {
                 SettingsRow(title: "Open", titleWidth: 118) {
@@ -1036,6 +1037,43 @@ struct GeneralTab: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Every permission in one place. The rows elsewhere stay; the app never turns a permission off
+/// itself, so Settings… opens the System Settings page where it is switched on or off.
+struct PermissionsCard: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var permissions: Permissions
+    var body: some View {
+        SettingsCard(title: "Permissions", info: "Settings… opens the page in System Settings where each permission is turned on or off. Turned off, the features that use it stop; turned back on, they return without a restart.") {
+            ForEach(Array(Permission.allCases.enumerated()), id: \.offset) { index, permission in
+                if index > 0 { Divider() }
+                row(permission)
+            }
+            Divider()
+            SettingsRow(title: "All permissions", titleWidth: 118) {
+                SettingsAction(title: "Open Privacy & Security") { permissions.open(Permissions.everything) }
+            }
+        }
+        .onAppear { permissions.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in permissions.refresh() }
+    }
+    private func row(_ permission: Permission) -> some View {
+        let state = self.state(permission)
+        return SettingsRow(title: permission.title, titleWidth: 118, info: permission.info) {
+            SettingsStatus(text: state.title, ok: state == .allowed)
+            SettingsAction(title: permission.asks(state) ? "Allow…" : "Settings…") { permissions.act(permission, state: state) }
+                .frame(width: 84)
+                .help(permission.place())
+        }
+    }
+    private func state(_ permission: Permission) -> PermissionState {
+        switch permission {
+        case .accessibility: model.access ? .allowed : .denied
+        case .finder: permissions.finder
+        case .location: permissions.location
         }
     }
 }
@@ -1744,6 +1782,7 @@ final class SettingsWindowController: NSObject {
             w.center()
             window = w
         }
+        Permissions.shared.refresh()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }

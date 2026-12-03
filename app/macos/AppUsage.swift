@@ -143,6 +143,7 @@ final class WiFiNamePermission: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     var changed: (() -> Void)?
     override init() { super.init(); manager.delegate = self }
+    var status: CLAuthorizationStatus { manager.authorizationStatus }
     func askIfNeeded() {
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
     }

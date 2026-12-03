@@ -1427,12 +1427,16 @@ enum FinderBridge {
     private static let queue = DispatchQueue(label: "Finder scripts")
 
     /// Whether this app may control Finder, asking the user if they have not decided yet.
-    static func mayControlFinder() -> Bool {
+    static func mayControlFinder() -> Bool { finderPermission(ask: true) == noErr }
+
+    /// The Automation answer for Finder: noErr, errAEEventNotPermitted, errAEEventWouldRequireUserConsent
+    /// (not asked, when `ask` is false) or procNotFound. Blocks while macOS asks, or while Finder hangs.
+    static func finderPermission(ask: Bool) -> OSStatus {
         var target = AEAddressDesc()
         let created = FinderShortcuts.finderID.withCString { AECreateDesc(DescType(typeApplicationBundleID), $0, strlen($0), &target) }
-        guard created == noErr else { return false }
+        guard created == noErr else { return OSStatus(created) }
         defer { AEDisposeDesc(&target) }
-        return AEDeterminePermissionToAutomateTarget(&target, AEEventClass(typeWildCard), AEEventID(typeWildCard), true) == noErr
+        return AEDeterminePermissionToAutomateTarget(&target, AEEventClass(typeWildCard), AEEventID(typeWildCard), ask)
     }
 
     /// Runs a script; nil on any error. `canceled` reports the user's Cancel (-128).
