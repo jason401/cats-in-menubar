@@ -1013,8 +1013,8 @@ struct GeneralTab: View {
                     SettingsSwitch(title: "Open on hover", isOn: $panelOnHover)
                 }
             }
-            PermissionsCard(model: model, permissions: Permissions.shared)
             UpdatesCard(updater: Updater.shared)
+            PermissionsCard(model: model, permissions: Permissions.shared)
             SettingsCard(title: "Folders") {
                 SettingsRow(title: "Open", titleWidth: 118) {
                     SettingsAction(title: "App data") { DataFolders.open(Updater.support) }
