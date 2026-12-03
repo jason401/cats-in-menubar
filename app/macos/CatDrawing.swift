@@ -442,6 +442,8 @@ final class HabitatView: NSView {
         for rect in drawnRects + rects { setNeedsDisplay(rect) }
         drawnRects = rects
     }
+    // A drag on the cats never carries the menu bar overlay along with it.
+    override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let canDrag = defaults.bool(forKey: Pref.allowDrag)

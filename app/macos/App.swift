@@ -618,6 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
             panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             panel.hidesOnDeactivate = false
+            panel.isMovable = false
             let view = HabitatView(colony: colony, frame: NSRect(x: 0, y: 0, width: frame.width, height: height))
             view.interactionEnded = { Updater.shared.resumeWhenIdle() }
             view.wheelDropAllowed = { [weak self] in
@@ -635,6 +636,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.showLanes = model.debug
             panel.contentView = view
             overlay = panel; habitatView = view; lastScreen = frame; lastHeight = height
+        }
+        // The window server can shift the overlay on its own (seen at 832 pt down the screen, the cats walking
+        // over windows) while the screen itself stays the same, so put it back on the menu bar every scan.
+        let bar = NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+        if let overlay, overlay.frame != bar {
+            AppModel.log("Menu bar overlay had moved to y \(Int(overlay.frame.minY)); put it back on the menu bar")
+            overlay.setFrame(bar, display: true)
         }
         let generation = epoch
         let ownRect = towerRect
