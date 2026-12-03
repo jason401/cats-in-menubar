@@ -1535,7 +1535,7 @@ struct AccessibilityTab: View {
                 }
                 if cutPaste {
                     Divider()
-                    SettingsRow(title: "Floating panel", titleWidth: 118, info: "Shows the collected items and their paste shortcut. Choose Move Here or Copy Here to transfer them to the current folder. Drag the title to drop every item into Finder or another app, or click items to pick several (⇧-click for a range) and drag them together: a copy list always copies, a cut list moves the way a Finder drag does. Use the × beside an item to remove it from the list, or the top × to clear the list. Drag an empty part of the panel, such as its edge, to move it anywhere; it stays there. Double-click an empty part to put it back at the top of the screen.") {
+                    SettingsRow(title: "Floating panel", titleWidth: 118, info: "Shows the collected items and their paste shortcut. Drag the title or an empty part of the panel to move it. It remembers where you leave it. Double-click either area to put it back at the top of the screen. Choose Move Here or Copy Here to transfer items to the current folder. Drag a file row into Finder or another app. To drag several items together, click their rows (⇧-click for a range), then drag a selected row. A copy list always copies. A cut list behaves like a drag from Finder. Use the × beside an item to remove it, or the top × to clear the list.") {
                         SettingsSwitch(title: "Show floating panel", isOn: $showHUD)
                     }
                     if showHUD {

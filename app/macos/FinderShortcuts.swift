@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 // With "Add images", an image copied in any app joins the copy list as a file in the app's cache; from the
 // second item on, the clipboard holds the whole list, so ⌘V in any app pastes all of it.
 // Once a copy list is pasted, the panel hides; the list stays for more pastes until the next copy.
-// The panel's items can also be dragged out: all at once from its title, or the rows picked by clicking them.
+// Drag the panel by its title or empty background. Drag file rows to drop items into another app.
 // The image shortcut saves a clipboard image as a file in the current folder (PNG, JPEG or as copied).
 // Finder Automation reads the selection and destination, and Accessibility identifies text fields.
 
@@ -1230,7 +1230,7 @@ final class FinderShortcuts: ObservableObject {
         return NSPoint(x: saved[0], y: saved[1])
     }()
 
-    /// The panel follows a drag of its background (main thread). `done` saves the spot; nil puts it back in the usual place.
+    /// Updates the panel position during a drag (main thread). `done` saves it. Pass nil to restore the default.
     func movePanel(topLeft: NSPoint?, done: Bool) {
         panelTopLeft = topLeft
         guard done else { return }
@@ -1303,9 +1303,7 @@ struct CutHUDView: View {
                         }
                         Spacer()
                     }
-                    .overlay(ListDragArea(shortcuts: shortcuts, urls: hud.items.map(\.url), whole: true,
-                                          tip: "Drag to drop all \(hud.items.count) into Finder or another app",
-                                          click: { _ in shortcuts.clearSelection() }))
+                    .overlay(PanelMoveArea(shortcuts: shortcuts, onClick: { shortcuts.clearSelection() }))
                     Button { shortcuts.reset(clearClipboard: true) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                         .buttonStyle(.plain).help("Clear file list")
                 }
@@ -1450,16 +1448,21 @@ final class ListDragView: NSView, NSDraggingSource {
     }
 }
 
-/// The panel's empty background: drag it to move the panel, double-click it to put the panel back at the top of the screen.
+/// Drag the title or background to move the panel, or double-click to restore its default position.
 struct PanelMoveArea: NSViewRepresentable {
     let shortcuts: FinderShortcuts
+    var onClick: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> PanelMoveView { PanelMoveView() }
-    func updateNSView(_ view: PanelMoveView, context: Context) { view.shortcuts = shortcuts }
+    func updateNSView(_ view: PanelMoveView, context: Context) {
+        view.shortcuts = shortcuts
+        view.onClick = onClick
+    }
 }
 
 final class PanelMoveView: NSView {
     weak var shortcuts: FinderShortcuts?
+    var onClick: (() -> Void)?
     private var start: (pointer: NSPoint, origin: NSPoint)?
     private var moved = false
 
@@ -1485,9 +1488,14 @@ final class PanelMoveView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         defer { start = nil; moved = false }
-        guard moved, let window else { return }
-        NSCursor.pop()
-        shortcuts?.movePanel(topLeft: NSPoint(x: window.frame.minX, y: window.frame.maxY), done: true)
+        guard start != nil else { return }
+        if moved {
+            NSCursor.pop()
+            guard let window else { return }
+            shortcuts?.movePanel(topLeft: NSPoint(x: window.frame.minX, y: window.frame.maxY), done: true)
+        } else {
+            onClick?()
+        }
     }
 }
 
