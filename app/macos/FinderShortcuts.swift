@@ -310,6 +310,18 @@ enum FinderKeys {
     static func position(_ done: Int, of total: Int) -> String? {
         total > 1 ? "\(min(max(done + 1, 1), total)) of \(total)" : nil
     }
+
+    /// Where the panel goes. Unmoved (or moved onto a screen that is gone), it sits at the top middle of the
+    /// pointer's screen. Moved, its top-left corner stays where it was dropped, and it is kept on that screen as it grows.
+    static func panelFrame(size: NSSize, topLeft: NSPoint?, screens: [NSRect], pointer: NSRect?) -> NSRect? {
+        if let topLeft, let screen = screens.first(where: { $0.contains(NSPoint(x: topLeft.x + size.width / 2, y: topLeft.y - 10)) }) {
+            let x = min(max(topLeft.x, screen.minX), screen.maxX - size.width)
+            let top = min(max(topLeft.y, screen.minY + size.height), screen.maxY)
+            return NSRect(x: x, y: top - size.height, width: size.width, height: size.height)
+        }
+        guard let screen = pointer ?? screens.first else { return nil }
+        return NSRect(x: screen.midX - size.width / 2, y: screen.maxY - 14 - size.height, width: size.width, height: size.height)
+    }
 }
 
 enum FinderTransfer: Equatable { case move, copy }
@@ -1206,10 +1218,25 @@ final class FinderShortcuts: ObservableObject {
         self.panel = panel
         let size = panel.contentView?.fittingSize ?? NSSize(width: CutHUDView.width, height: 80)
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens.first
-        if let frame = screen?.visibleFrame {
-            panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.maxY - 14 - size.height, width: size.width, height: size.height), display: true)
+        if let frame = FinderKeys.panelFrame(size: size, topLeft: panelTopLeft, screens: NSScreen.screens.map(\.visibleFrame), pointer: screen?.visibleFrame) {
+            panel.setFrame(frame, display: true)
         }
         panel.orderFrontRegardless()
+    }
+
+    /// Where the user dropped the panel (its top-left corner), kept across launches; nil for the usual place.
+    private lazy var panelTopLeft: NSPoint? = {
+        guard let saved = UserDefaults.standard.array(forKey: Pref.finderPanelTopLeft) as? [Double], saved.count == 2 else { return nil }
+        return NSPoint(x: saved[0], y: saved[1])
+    }()
+
+    /// The panel follows a drag of its background (main thread). `done` saves the spot; nil puts it back in the usual place.
+    func movePanel(topLeft: NSPoint?, done: Bool) {
+        panelTopLeft = topLeft
+        guard done else { return }
+        if let topLeft { UserDefaults.standard.set([Double(topLeft.x), Double(topLeft.y)], forKey: Pref.finderPanelTopLeft) }
+        else { UserDefaults.standard.removeObject(forKey: Pref.finderPanelTopLeft) }
+        refreshPanel()
     }
 
     private func makePanel() -> NSPanel {
@@ -1314,8 +1341,9 @@ struct CutHUDView: View {
         }
         .padding(14)
         .frame(width: Self.width, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16).fill(.regularMaterial))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 16).fill(.regularMaterial)
+            .overlay(PanelMoveArea(shortcuts: shortcuts).clipShape(RoundedRectangle(cornerRadius: 16))))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1).allowsHitTesting(false))
     }
 
     private func fileRows(_ items: [CutHUDState.Item]) -> some View {
@@ -1419,6 +1447,47 @@ final class ListDragView: NSView, NSDraggingSource {
         if let drag { shortcuts?.endDrag(drag, operation: operation) }
         drag = nil
         Self.dragging = nil
+    }
+}
+
+/// The panel's empty background: drag it to move the panel, double-click it to put the panel back at the top of the screen.
+struct PanelMoveArea: NSViewRepresentable {
+    let shortcuts: FinderShortcuts
+
+    func makeNSView(context: Context) -> PanelMoveView { PanelMoveView() }
+    func updateNSView(_ view: PanelMoveView, context: Context) { view.shortcuts = shortcuts }
+}
+
+final class PanelMoveView: NSView {
+    weak var shortcuts: FinderShortcuts?
+    private var start: (pointer: NSPoint, origin: NSPoint)?
+    private var moved = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        if event.clickCount == 2 { start = nil; shortcuts?.movePanel(topLeft: nil, done: true); return }
+        start = (NSEvent.mouseLocation, window.frame.origin)
+        moved = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start, let window else { return }
+        let pointer = NSEvent.mouseLocation
+        let origin = NSPoint(x: start.origin.x + pointer.x - start.pointer.x, y: start.origin.y + pointer.y - start.pointer.y)
+        if !moved { moved = true; NSCursor.closedHand.push() }
+        window.setFrameOrigin(origin)
+        shortcuts?.movePanel(topLeft: NSPoint(x: origin.x, y: origin.y + window.frame.height), done: false)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { start = nil; moved = false }
+        guard moved, let window else { return }
+        NSCursor.pop()
+        shortcuts?.movePanel(topLeft: NSPoint(x: window.frame.minX, y: window.frame.maxY), done: true)
     }
 }
 

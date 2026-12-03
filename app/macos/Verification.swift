@@ -1105,6 +1105,18 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(shown.showsItems && !hidden.showsItems && !busyHUD.showsItems && !CutHUDState().showsItems,
            "a pasted copy list stays for more pastes, out of sight")
     expect(Pref.defaults[Pref.finderHUDEverywhere] as? Bool == true, "the list shows over every app unless turned off")
+    do {
+        let size = NSSize(width: 286, height: 120)
+        let main = NSRect(x: 0, y: 0, width: 1440, height: 875), side = NSRect(x: 1440, y: 100, width: 1920, height: 1050)
+        expect(FinderKeys.panelFrame(size: size, topLeft: nil, screens: [main, side], pointer: side) == NSRect(x: 2257, y: 1016, width: 286, height: 120),
+               "an unmoved panel sits at the top middle of the pointer's screen")
+        expect(FinderKeys.panelFrame(size: size, topLeft: NSPoint(x: 100, y: 500), screens: [main, side], pointer: side) == NSRect(x: 100, y: 380, width: 286, height: 120),
+               "a moved panel keeps its top-left corner where it was dropped, whichever screen the pointer is on")
+        expect(FinderKeys.panelFrame(size: size, topLeft: NSPoint(x: 1200, y: 60), screens: [main, side], pointer: main) == NSRect(x: 1154, y: 0, width: 286, height: 120),
+               "a moved panel that grows past the screen's edge is pushed back onto it")
+        expect(FinderKeys.panelFrame(size: size, topLeft: NSPoint(x: 5000, y: 500), screens: [main], pointer: main) == NSRect(x: 577, y: 741, width: 286, height: 120),
+               "a panel moved onto a screen that is gone comes back to the usual place")
+    }
     expect(FinderKeys.dragOperations(.copy) == .copy, "a copy list dragged out of the panel only ever copies, even within one disk")
     expect(FinderKeys.dragOperations(.move) == [.copy, .move], "a cut list dragged out moves where Finder would, and other apps take a copy")
     do {

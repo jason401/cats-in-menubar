@@ -30,6 +30,7 @@ enum Pref {
     static let finderPasteImages = "finderPasteImages" // ⌘V in Finder saves a copied image as a PNG file
     static let finderCutPasteHUD = "finderCutPasteHUD" // the floating panel listing cut items (on unless turned off)
     static let finderHUDEverywhere = "finderHUDEverywhere" // the panel shows over every app, not only Finder
+    static let finderPanelTopLeft = "finderPanelTopLeft" // unregistered: [x, y] where the panel was dragged to; unset, it sits at the top middle
     static let finderCutAdds = "finderCutAdds"         // another ⌘X adds to the cut instead of replacing it
     static let finderCopyAdds = "finderCopyAdds"       // ⌘C in Finder collects items for the next paste
     static let finderCollectImages = "finderCollectImages" // images copied in any app join the copy list
@@ -1534,7 +1535,7 @@ struct AccessibilityTab: View {
                 }
                 if cutPaste {
                     Divider()
-                    SettingsRow(title: "Floating panel", titleWidth: 118, info: "Shows the collected items and their paste shortcut. Choose Move Here or Copy Here to transfer them to the current folder. Drag the title to drop every item into Finder or another app, or click items to pick several (⇧-click for a range) and drag them together: a copy list always copies, a cut list moves the way a Finder drag does. Use the × beside an item to remove it from the list, or the top × to clear the list.") {
+                    SettingsRow(title: "Floating panel", titleWidth: 118, info: "Shows the collected items and their paste shortcut. Choose Move Here or Copy Here to transfer them to the current folder. Drag the title to drop every item into Finder or another app, or click items to pick several (⇧-click for a range) and drag them together: a copy list always copies, a cut list moves the way a Finder drag does. Use the × beside an item to remove it from the list, or the top × to clear the list. Drag an empty part of the panel, such as its edge, to move it anywhere; it stays there. Double-click an empty part to put it back at the top of the screen.") {
                         SettingsSwitch(title: "Show floating panel", isOn: $showHUD)
                     }
                     if showHUD {
