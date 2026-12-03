@@ -356,55 +356,56 @@ private struct UpdateBanner: View {
     }
 }
 
-/// The update's own space above the buttons: a divider, the install's progress
-/// while it runs, a full-width "Install New Version (abc1234)" line, and a divider before the buttons, which never move.
+/// The update's own card above the buttons, styled like the stat card: the install's progress while it runs,
+/// and a line with the new build on the left and a small Update pill on the right. Only the pill takes the click,
+/// so a pass over the card on its way out of the panel never starts an install. The buttons below never move.
 private struct UpdateSpace: View {
     let available: String?
     let progress: UpdateProgress?
     var busy = false
     let install: () -> Void
     var body: some View {
-        // The line hides while an install runs and comes back under the red bar when one fails.
+        // The line hides while an install runs and comes back under the red bar, as Retry, when one fails.
+        let failed = progress?.failed ?? false
         let next = available.flatMap { progress?.failed ?? true ? $0 : nil }
         if progress != nil || next != nil {
-            VStack(alignment: .leading, spacing: 10) {
-                Divider()
+            VStack(alignment: .leading, spacing: 8) {
                 if let progress { UpdateProgressBar(progress: progress) }
                 if let next {
-                    PanelLine(icon: "arrow.down.circle", text: "Install New Version (\(next.prefix(7)))", action: install).disabled(busy)
+                    HStack(spacing: 8) {
+                        Image(systemName: failed ? "exclamationmark.circle.fill" : "arrow.down.circle.fill")
+                            .font(.system(size: 15)).foregroundStyle(failed ? Color.red : Color.accentColor)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(failed ? "Update failed" : "New version").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            Text(next.prefix(7)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        UpdatePill(label: failed ? "Retry" : "Update", action: install).disabled(busy)
+                    }
                 }
-                Divider()
             }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
         }
     }
 }
 
-/// A whole-line menu item: a small grey glyph and the text, the full width clickable.
-private struct PanelLine: View {
-    let icon: String
-    let text: String
+/// The blue pill of Settings' Update Now, at the size of the panel buttons.
+private struct UpdatePill: View {
+    let label: String
     let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 16)
-                Text(text).font(.system(size: 13)).lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: 24)
-            .contentShape(Rectangle())
+            Text(label).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                .padding(.horizontal, 12).frame(height: 22)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(PanelLineStyle())
-    }
-}
-
-/// A plain hit area: no chrome, dimmed while pressed or disabled.
-private struct PanelLineStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Hit(configuration: configuration) }
-    private struct Hit: View {
-        let configuration: Configuration
-        @Environment(\.isEnabled) private var enabled
-        var body: some View { configuration.label.opacity(!enabled ? 0.4 : configuration.isPressed ? 0.6 : 1) }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.4)
+        .fixedSize()
     }
 }
 

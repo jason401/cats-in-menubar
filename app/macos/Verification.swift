@@ -1389,7 +1389,7 @@ func renderPanels(to directory: String) {
         view.frame = NSRect(origin: .zero, size: view.fittingSize)
         save(view, name)
     }
-    // The update space: a new version, an install running, and a failed install with the line back under the bar.
+    // The update card: a new version, an install running, and a failed install with Retry under the red bar.
     let started = Date()
     var building = UpdateProgress(estimates: [0: 8, 1: 150, 2: 40, 3: 5, 4: 5], at: started.addingTimeInterval(-41))
     building.move(to: 1, at: started.addingTimeInterval(-30)); building.line = "Compiling Panels.swift (12/34)"
