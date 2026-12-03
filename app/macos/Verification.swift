@@ -1607,6 +1607,18 @@ func renderScenario(to path: String) {
 func testUpdateChannels(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(UpdateChannel.valid(nil) == "stable" && UpdateChannel.valid("beta") == "stable" && UpdateChannel.valid("main") == "main",
            "unknown update channels fall back to stable")
+
+    let offer = ["status": "available", "current": "195d1bd", "next": "50063e0"]
+    expect(Updater.startupState(offer, revision: "195d1bd") == offer,
+           "relaunching the same build keeps its pending update")
+    expect(Updater.startupState(offer, revision: "064b544").isEmpty,
+           "installing a newer build skips the old offer even when its target differs from the installed build")
+    expect(Updater.startupState(offer, revision: "50063e0").isEmpty,
+           "installing the offered build clears its offer")
+    let installed = ["status": "updated", "current": "064b544"]
+    expect(Updater.startupState(installed, revision: "064b544") == installed,
+           "preserve the installer's recorded success")
+
     let base = FileManager.default.temporaryDirectory.appendingPathComponent("cats-channels-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: base) }
     let origin = base.appendingPathComponent("origin"), checkout = base.appendingPathComponent("source")

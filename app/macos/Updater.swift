@@ -48,9 +48,18 @@ final class Updater: ObservableObject {
 
     private init() {
         enabled = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
-        let state = loadState()
+        let state = Self.startupState(loadState(), revision: revision)
         status = Self.describe(state)
-        if state["status"] == "available", let next = state["next"], next != revision { available = next }
+        if state["status"] == "available" { available = state["next"] }
+    }
+
+    /// The installer saves its result after the new app starts, so startup may read the previous build's offer.
+    static func startupState(_ state: [String: String], revision: String) -> [String: String] {
+        guard state["status"] == "available" else { return state }
+        guard state["current"] == revision, let next = state["next"], !next.isEmpty, next != revision else {
+            return [:]
+        }
+        return state
     }
 
     func start() {
