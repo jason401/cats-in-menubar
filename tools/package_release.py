@@ -95,7 +95,7 @@ Unzip, quit any running copy, and drag the app to Applications. Read the include
 
 **Prebuilt users: turn off update checks in Settings → General → Updates and install later release ZIPs manually.** The current source-building updater pins the installed signing identity and cannot use a different key created on your Mac. Source-built users can use stable-channel updates with their own persistent local signing key. No runtime/update code was changed for this distribution.
 
-MIT © 2026 jason401 for original contributions. Scroll direction derives from Scroll Reverser (Apache-2.0); notices and license copies are included. Created with AI assistance. No warranty.
+MIT © 2026 jason401 for original contributions. Scroll direction derives from Scroll Reverser (Apache-2.0); menu bar tidy includes code from Hidden Bar (MIT); notices and license copies are included. Created with AI assistance. No warranty.
 
 Maintainer: confirm exact-revision test results and first-run testing before publishing. Packaging alone does not certify the app as safe or tested.
 ''')

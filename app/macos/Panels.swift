@@ -356,7 +356,7 @@ private struct UpdateBanner: View {
     }
 }
 
-/// The update's own space above the buttons, laid out as in AI Illuminati's panel: a divider, the install's progress
+/// The update's own space above the buttons: a divider, the install's progress
 /// while it runs, a full-width "Install New Version (abc1234)" line, and a divider before the buttons, which never move.
 private struct UpdateSpace: View {
     let available: String?
@@ -379,7 +379,7 @@ private struct UpdateSpace: View {
     }
 }
 
-/// A whole-line menu item, as AI Illuminati's PanelLine: a small grey glyph and the text, the full width clickable.
+/// A whole-line menu item: a small grey glyph and the text, the full width clickable.
 private struct PanelLine: View {
     let icon: String
     let text: String
@@ -398,7 +398,7 @@ private struct PanelLine: View {
     }
 }
 
-/// AI Illuminati's plainHit: no chrome, dimmed while pressed or disabled.
+/// A plain hit area: no chrome, dimmed while pressed or disabled.
 private struct PanelLineStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Hit(configuration: configuration) }
     private struct Hit: View {

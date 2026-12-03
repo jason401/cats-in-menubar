@@ -25,7 +25,7 @@ and at http://www.apache.org/licenses/LICENSE-2.0 .
 
 ## Hidden Bar
 
-The menu bar tidy feature (Settings → Menu Bar) uses code from Hidden Bar
+The menu bar tidy feature (Settings → Accessibility → Tidy menu bar) uses code from Hidden Bar
 (https://github.com/dwarvesf/hidden):
 
 - `app/macos/MenuBarVisibilityShim.h` and `.m` are Hidden Bar's `HBNativeVisibilityShim`, the bridge to
