@@ -410,6 +410,8 @@ struct CutHUDState: Equatable {
         var secondsLeft: Double?
         var items: [TransferItem] = []
         var canceling = false
+        /// Finder is moving what this app could not; only Finder's own window can stop it.
+        var handedToFinder = false
 
         /// By bytes where anything is written, else by files, else by items.
         var fraction: Double? {
@@ -808,13 +810,13 @@ final class FinderShortcuts: ObservableObject {
               }) else { return }
         let others = result.failures.filter { $0.url != failure.url }
         publish(token, .init(transfer: result.transfer, total: 1, scanning: true, items: [.init(url: failure.url)]))
-        work.async { self.runTransfer([failure.url], result.transfer, to: folder, token: token, retry: true, carried: others) }
+        work.async { self.runTransfer([failure.url], result.transfer, to: folder, token: token, retrying: failure, carried: others) }
     }
 
     /// Stops the running transfer after the file being written. What is partly written is removed.
-    func cancelTransfer() {
+    func cancelTransfer(_ token: Int? = nil) {
         guard locked({ () -> Bool in
-            guard transferring else { return false }
+            guard transferring, token == nil || token == generation else { return false }
             cancelToken = generation
             return true
         }) else { return }
@@ -846,10 +848,13 @@ final class FinderShortcuts: ObservableObject {
     /// On the work queue. Moves within one disk are renames; everything else is measured, checked against
     /// the free space, then copied file by file (a move removes the original once its copy is complete).
     /// Items this app may not move go to Finder, as before. `retry` leaves the list as it is.
-    private func runTransfer(_ urls: [URL], _ transfer: FinderTransfer, to folder: URL, token: Int, retry: Bool = false, carried: [CutHUDState.Failure] = []) {
+    private func runTransfer(_ urls: [URL], _ transfer: FinderTransfer, to folder: URL, token: Int,
+                             retrying: CutHUDState.Failure? = nil, carried: [CutHUDState.Failure] = []) {
+        let retry = retrying != nil
         let fm = FileManager.default
         let started = CFAbsoluteTimeGetCurrent()
-        let stop = { self.locked { self.cancelToken == token } }
+        // Canceled, or the list was reset (the feature turned off, access lost) while this ran.
+        let stop = { self.locked { self.cancelToken == token || self.generation != token } }
         let folderValues = try? folder.resourceValues(forKeys: [.volumeIdentifierKey, .volumeSupportsFileCloningKey])
         let folderVolume = folderValues?.volumeIdentifier as? NSObjectProtocol
         let clones = folderValues?.volumeSupportsFileCloning == true
@@ -861,14 +866,25 @@ final class FinderShortcuts: ObservableObject {
         var progress = CutHUDState.Progress(transfer: transfer, total: urls.count, scanning: copies.contains(true),
                                             items: urls.map { .init(url: $0) })
         var lastSent = 0.0
+        var rate = TransferRate(at: started)
+        // Bytes and files really written, for the speed: not those of items skipped or failed.
+        var written: Int64 = 0, writtenFiles = 0
         func send(now: Bool = false) {
             let time = CFAbsoluteTimeGetCurrent()
             guard now || time - lastSent >= 0.2 else { return }
             lastSent = time
+            if !progress.scanning {
+                rate.add(bytes: written, files: writtenFiles, at: time)
+                progress.rate = rate.bytesPerSecond
+                progress.secondsLeft = rate.secondsLeft(bytes: max(progress.bytes - progress.bytesDone, 0),
+                                                        files: max(progress.files - progress.filesDone, 0), at: time)
+            }
             publish(token, progress)
         }
         var result = CutHUDState.Result(transfer: transfer, folder: folder)
         func finish(remaining: [URL]) {
+            // Stopped before it got anywhere, by a cancel or too little room: it keeps its Retry.
+            if let retrying, result.count == 0, !result.failures.contains(where: { $0.url == retrying.url }) { result.failures.append(retrying) }
             result.failures = carried + result.failures
             result.seconds = CFAbsoluteTimeGetCurrent() - started
             DispatchQueue.main.async { self.finishTransfer(token, result, remaining: remaining, retry: retry) }
@@ -879,6 +895,11 @@ final class FinderShortcuts: ObservableObject {
         var itemFiles = urls.map { _ in 0 }
         if progress.scanning {
             for index in urls.indices where copies[index] {
+                if stop() {
+                    result.canceled = true
+                    finish(remaining: urls)
+                    return
+                }
                 let (files, bytes) = (progress.files, progress.bytes)
                 guard let size = FinderCopier.measure(urls[index], shouldStop: stop, report: { part in
                     progress.files = files + part.files
@@ -893,8 +914,10 @@ final class FinderShortcuts: ObservableObject {
                 itemFiles[index] = size.files
                 progress.files = files + size.files
                 progress.bytes = bytes + size.bytes
+                send()
             }
             progress.scanning = false
+            rate = TransferRate(at: CFAbsoluteTimeGetCurrent())
         }
         let needed = urls.indices.filter { copies[$0] && !(sameDisk[$0] && clones) }.reduce(Int64(0)) { $0 + (progress.items[$1].bytes ?? 0) }
         if needed > 0, let free = Self.freeSpace(folder), needed > free {
@@ -906,7 +929,6 @@ final class FinderShortcuts: ObservableObject {
         }
 
         let folderPath = folder.resolvingSymlinksInPath().path
-        var rate = TransferRate(at: CFAbsoluteTimeGetCurrent())
         var refused: [URL] = []
         var stoppedAt: Int?
         for (index, source) in urls.enumerated() {
@@ -915,7 +937,8 @@ final class FinderShortcuts: ObservableObject {
             progress.done = index
             progress.name = source.lastPathComponent
             progress.items[index].state = .active
-            send(now: true)
+            // Throttled like the rest: hundreds of small files would otherwise flood the panel.
+            send()
             var state = CutHUDState.TransferItem.State.done
             func fail(_ reason: String, retry: Bool = true) {
                 result.failures.append(.init(url: source, reason: reason, retry: retry))
@@ -931,7 +954,8 @@ final class FinderShortcuts: ObservableObject {
                 // A folder cannot be transferred into itself or one of its children.
                 fail("A folder can't go inside itself", retry: false)
             } else {
-                let name = FinderKeys.freeName(source.lastPathComponent) { fm.fileExists(atPath: folder.appendingPathComponent($0).path) }
+                // lstat, as the copy checks it: a broken link there is a name taken too.
+                let name = FinderKeys.freeName(source.lastPathComponent) { var taken = stat(); return lstat(folder.appendingPathComponent($0).path, &taken) == 0 }
                 let destination = folder.appendingPathComponent(name)
                 if !copies[index] {
                     do {
@@ -946,18 +970,20 @@ final class FinderShortcuts: ObservableObject {
                     refused.append(source)
                     state = .waiting
                 } else {
-                    let shown = Self.finderProgress(destination, transfer, bytes: progress.items[index].bytes ?? 0) { [weak self] in self?.cancelTransfer() }
+                    let shown = Self.finderProgress(destination, transfer, bytes: progress.items[index].bytes ?? 0) { [weak self] in self?.cancelTransfer(token) }
                     var published = false
+                    let (writtenBefore, writtenFilesBefore) = (written, writtenFiles)
                     let outcome = FinderCopier.copy(source, to: destination, clone: sameDisk[index] && clones, shouldStop: stop) { status in
-                        progress.bytesDone = bytesBefore + status.bytes
-                        progress.filesDone = filesBefore + status.files
-                        progress.items[index].copied = status.bytes
+                        // A file that grew since it was measured must not run the bar past this item.
+                        let measured = progress.items[index].bytes ?? status.bytes
+                        progress.bytesDone = bytesBefore + min(status.bytes, measured)
+                        progress.filesDone = filesBefore + min(status.files, itemFiles[index])
+                        progress.items[index].copied = min(status.bytes, measured)
+                        written = writtenBefore + status.bytes
+                        writtenFiles = writtenFilesBefore + status.files
                         let time = CFAbsoluteTimeGetCurrent()
                         guard time - lastSent >= 0.2 else { return }
                         progress.name = FinderKeys.currentPath(status.path, in: source)
-                        rate.add(bytes: progress.bytesDone, files: progress.filesDone, at: time)
-                        progress.rate = rate.bytesPerSecond
-                        progress.secondsLeft = rate.secondsLeft(bytes: progress.bytes - progress.bytesDone, files: progress.files - progress.filesDone, at: time)
                         shown.completedUnitCount = status.bytes
                         if !published, fm.fileExists(atPath: destination.path) { shown.publish(); published = true }
                         send()
@@ -983,8 +1009,10 @@ final class FinderShortcuts: ObservableObject {
             }
             if stoppedAt != nil { break }
             progress.items[index].state = state
-            progress.bytesDone = bytesBefore + (copies[index] ? progress.items[index].bytes ?? 0 : 0)
-            progress.filesDone = filesBefore + itemFiles[index]
+            // Items left to Finder are still to do; the bar stops short of them.
+            let handed = state == .waiting
+            progress.bytesDone = bytesBefore + (copies[index] && !handed ? progress.items[index].bytes ?? 0 : 0)
+            progress.filesDone = filesBefore + (handed ? 0 : itemFiles[index])
             progress.done = index + 1
         }
         result.canceled = stoppedAt != nil
@@ -992,6 +1020,7 @@ final class FinderShortcuts: ObservableObject {
         var remaining: [URL] = transfer == .copy ? urls : stoppedAt.map { Array(urls[$0...]) } ?? []
         if !refused.isEmpty && !result.canceled {
             progress.name = "Finder is moving \(refused.count == 1 ? refused[0].lastPathComponent : "\(refused.count) items")"
+            progress.handedToFinder = true
             send(now: true)
             let canceled = FinderBridge.move(refused, to: folder)
             let left = FinderKeys.remaining(refused, sourceGone: { url in
@@ -1617,7 +1646,7 @@ struct CutHUDView: View {
     private func cancelButton(_ progress: CutHUDState.Progress) -> some View {
         Button("Cancel") { shortcuts.cancelTransfer() }
             .controlSize(.small)
-            .disabled(progress.canceling)
+            .disabled(progress.canceling || progress.handedToFinder)
     }
 
     private func transferRows(_ items: [CutHUDState.TransferItem]) -> some View {
@@ -1695,7 +1724,7 @@ struct CutHUDView: View {
         }
         if !result.failures.isEmpty {
             Divider()
-            ForEach(result.failures.prefix(3)) { failure in
+            ForEach((result.failures.filter(\.retry) + result.failures.filter { !$0.retry }).prefix(3)) { failure in
                 HStack(spacing: 6) {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: failure.url.path)).resizable().aspectRatio(contentMode: .fit)
                         .frame(width: 17, height: 17)

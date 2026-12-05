@@ -1089,6 +1089,23 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
         let stopped = root.appendingPathComponent("Stopped")
         expect(FinderCopier.copy(source, to: stopped, clone: false, shouldStop: { calls += 1; return calls > 3 }, report: { _ in }) == .canceled
                && !fm.fileExists(atPath: stopped.path), "a stopped copy ends the whole folder and leaves nothing behind")
+        // Something else makes the same name after the check but before copyfile does: it must survive.
+        let raced = root.appendingPathComponent("Raced")
+        var made = false
+        let racedOutcome = FinderCopier.copy(source, to: raced, clone: false, shouldStop: {
+            if !made { made = true; try? fm.createDirectory(at: raced, withIntermediateDirectories: false)
+                try? Data("theirs".utf8).write(to: raced.appendingPathComponent("theirs.txt")) }
+            return false
+        }, report: { _ in })
+        expect(racedOutcome != .copied && fm.contents(atPath: raced.appendingPathComponent("theirs.txt").path) == Data("theirs".utf8),
+               "an item that appears at the destination meanwhile is never removed")
+        let early = root.appendingPathComponent("Early")
+        expect(FinderCopier.copy(source, to: early, clone: false, shouldStop: { true }, report: { _ in }) == .canceled
+               && !fm.fileExists(atPath: early.path), "a copy stopped before it starts writes nothing")
+        var fileReports = 0
+        expect(FinderCopier.measure(source.appendingPathComponent("a.bin"), shouldStop: { false }, report: { _ in fileReports += 1 }) == .init(bytes: 3_000_000, files: 1)
+               && fileReports == 1 && FinderCopier.measure(source.appendingPathComponent("a.bin"), shouldStop: { true }, report: { _ in }) == nil,
+               "measuring a single file reports it and heeds a stop")
         let link = root.appendingPathComponent("Link"), linkCopy = root.appendingPathComponent("Link copy")
         try? fm.createSymbolicLink(at: link, withDestinationURL: source)
         expect(FinderCopier.copy(link, to: linkCopy, clone: false, shouldStop: { false }, report: { _ in }) == .copied

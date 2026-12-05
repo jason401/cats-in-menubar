@@ -18,7 +18,9 @@ enum FinderCopier {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return Size() }
         guard info.st_mode & S_IFMT == S_IFDIR else {
-            return Size(bytes: info.st_mode & S_IFMT == S_IFREG ? Int64(info.st_size) : 0, files: 1)
+            let size = Size(bytes: info.st_mode & S_IFMT == S_IFREG ? Int64(info.st_size) : 0, files: 1)
+            report(size)
+            return shouldStop() ? nil : size
         }
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey]
         guard let walk = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }) else { return Size() }
@@ -55,7 +57,8 @@ enum FinderCopier {
         let copied = context.takeUnretainedValue()
         let outcome: Outcome = copied.canceled ? .canceled : copied.error != 0 ? .failed(copied.error)
             : result == 0 ? .copied : .failed(code != 0 ? code : EIO)
-        if outcome != .copied && copied.owns { try? FileManager.default.removeItem(at: destination) }
+        // EEXIST can only mean an item that appeared there meanwhile: inside a folder this copy made, nothing else writes.
+        if outcome != .copied && outcome != .failed(EEXIST) && copied.owns { try? FileManager.default.removeItem(at: destination) }
         return outcome
     }
 }
@@ -80,16 +83,20 @@ private final class CopyContext {
 /// Answering QUIT to any later call, not only to the one that saw the stop, ends the whole folder:
 /// copyfile otherwise drops just the file being written and goes on with the next.
 private let copyCallback: copyfile_callback_t = { what, stage, state, source, destination, pointer in
+    let code = errno   // before anything else here can change it
     guard let pointer else { return COPYFILE_CONTINUE }
     let context = Unmanaged<CopyContext>.fromOpaque(pointer).takeUnretainedValue()
-    if !context.owns, stage == COPYFILE_START, what == COPYFILE_RECURSE_FILE || what == COPYFILE_RECURSE_DIR,
-       let destination, String(cString: destination) == context.destination { context.owns = true }
     if context.canceled || context.error != 0 { return COPYFILE_QUIT }
     if context.shouldStop() { context.canceled = true; return COPYFILE_QUIT }
+    let top = destination.map { String(cString: $0) == context.destination } ?? false
     if stage == COPYFILE_ERR {
-        context.error = errno != 0 ? errno : EIO
+        // EXCL found something that appeared there after the check: it is not ours to remove.
+        if top && code == EEXIST { context.owns = false }
+        context.error = code != 0 ? code : EIO
         return COPYFILE_QUIT
     }
+    // Claimed only once copyfile goes ahead with it; a stop above leaves the path untouched.
+    if !context.owns, top, stage == COPYFILE_START, what == COPYFILE_RECURSE_FILE || what == COPYFILE_RECURSE_DIR { context.owns = true }
     switch (what, stage) {
     case (COPYFILE_RECURSE_FILE, COPYFILE_START):
         if let source { context.status.path = String(cString: source) }
