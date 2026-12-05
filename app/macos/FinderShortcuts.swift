@@ -422,6 +422,29 @@ struct CutHUDState: Equatable {
         }
         /// Items after the one being written.
         var left: Int { max(total - done - 1, 0) }
+
+        var title: String {
+            let copying = transfer == .copy
+            if canceling { return "Canceling…" }
+            if scanning { return copying ? "Preparing to copy…" : "Preparing to move…" }
+            let verb = copying ? "Copying" : "Moving"
+            return FinderKeys.position(done, of: total).map { "\(verb) \($0)" } ?? "\(verb)…"
+        }
+        var counting: String { "Counting… \(files.formatted()) \(files == 1 ? "file" : "files") · \(FinderKeys.bytes(bytes))" }
+        /// "112 MB/s · about 2 min left"; nothing to say for renames within a disk.
+        var speed: String {
+            guard bytes > 0 || files > 0 else { return "" }
+            guard let rate else { return "Estimating time…" }
+            let left = secondsLeft.map(FinderKeys.timeLeft) ?? "estimating time…"
+            return bytes > 0 ? "\(FinderKeys.rate(rate)) · \(left)" : left
+        }
+        /// One line for the menu bar panel's card: "4.2 of 18.3 GB · about 2 min left".
+        var summary: String {
+            if scanning { return counting }
+            guard bytes > 0 else { return speed.isEmpty ? (total == 1 ? "1 item" : "\(total) items") : speed }
+            let left = rate == nil ? "estimating time…" : secondsLeft.map(FinderKeys.timeLeft) ?? "estimating time…"
+            return "\(FinderKeys.bytes(bytesDone, of: bytes)) · \(left)"
+        }
     }
     struct Failure: Equatable, Identifiable {
         let url: URL
@@ -481,6 +504,8 @@ final class FinderShortcuts: ObservableObject {
     @Published private(set) var panelInFinder = false
     /// Whether a running transfer lists its items (main thread).
     @Published private(set) var transferItemsShown = false
+    /// The floating panel was put away while the transfer runs; the menu bar panel's card shows it instead (main thread).
+    @Published private(set) var transferPanelHidden = false
 
     private let lock = NSLock()
     // Guarded by lock; shared with the tap thread.
@@ -758,6 +783,7 @@ final class FinderShortcuts: ObservableObject {
         }
         if clearClipboard, let count, NSPasteboard.general.changeCount == count { NSPasteboard.general.clearContents() }
         pruneImages()
+        if transferPanelHidden { transferPanelHidden = false }
         guard hud != CutHUDState() else { return }
         dismiss?.cancel()
         hud = CutHUDState()
@@ -827,6 +853,13 @@ final class FinderShortcuts: ObservableObject {
 
     func showTransferItems(_ shown: Bool) {
         transferItemsShown = shown
+        refreshPanel()
+    }
+
+    /// Puts the floating panel away until the transfer ends, or brings it back. The result shows in it as usual.
+    func hideTransferPanel(_ hidden: Bool) {
+        guard transferPanelHidden != hidden, hidden == false || hud.progress != nil else { return }
+        transferPanelHidden = hidden
         refreshPanel()
     }
 
@@ -1085,6 +1118,7 @@ final class FinderShortcuts: ObservableObject {
         AppModel.log("Finder: \(verb) \(result.count) items" + (result.failed > 0 ? ", \(result.failed) could not be \(verb)" : "")
                      + (result.canceled ? ", canceled" : "") + (result.bytes > 0 ? ", \(result.bytes) bytes in \(Int(result.seconds)) s" : ""))
         // A list with items that could not be copied stays in sight.
+        transferPanelHidden = false
         hud = CutHUDState(items: items.map { .init(url: $0) }, kind: kind, result: result, pasted: pasted && result.failures.isEmpty && !result.canceled)
         refreshPanel()
         pruneImages()
@@ -1466,7 +1500,7 @@ final class FinderShortcuts: ObservableObject {
             clipboardWatch?.invalidate()
             clipboardWatch = nil
         }
-        let visible = show && (hud.progress != nil || hud.result != nil || showItems)
+        let visible = show && ((hud.progress != nil && !transferPanelHidden) || hud.result != nil || showItems)
         guard visible else { panel?.orderOut(nil); return }
         let panel = self.panel ?? makePanel()
         self.panel = panel
@@ -1577,38 +1611,33 @@ struct CutHUDView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1).allowsHitTesting(false))
     }
 
-    private func title(_ progress: CutHUDState.Progress) -> String {
-        let copying = progress.transfer == .copy
-        if progress.canceling { return "Canceling…" }
-        if progress.scanning { return copying ? "Preparing to copy…" : "Preparing to move…" }
-        let verb = copying ? "Copying" : "Moving"
-        return FinderKeys.position(progress.done, of: progress.total).map { "\(verb) \($0)" } ?? "\(verb)…"
-    }
-
     @ViewBuilder private func progressView(_ progress: CutHUDState.Progress) -> some View {
         let itemsShown = previewItemsShown ?? shortcuts.transferItemsShown
         HStack(spacing: 8) {
             Image(systemName: progress.transfer == .move ? "arrow.forward.circle" : "plus.circle").foregroundStyle(.blue)
-            Text(title(progress)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text(progress.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 6)
             if progress.scanning {
                 Text(progress.total == 1 ? "1 item" : "\(progress.total) items").font(.system(size: 11)).foregroundStyle(.secondary)
             } else if progress.bytes > 0 {
                 Text(FinderKeys.bytes(progress.bytesDone, of: progress.bytes)).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
             }
+            // Away, the transfer goes on in the menu bar panel's card, which can bring this back.
+            Button { shortcuts.hideTransferPanel(true) } label: { Image(systemName: "minus.circle.fill").foregroundStyle(.secondary) }
+                .buttonStyle(.plain).help("Hide; the transfer keeps running in the menu bar panel")
         }
         if let fraction = progress.fraction { ProgressView(value: fraction).progressViewStyle(.linear) }
         else { ProgressView().progressViewStyle(.linear) }
         if progress.scanning {
             HStack(spacing: 6) {
-                Text("Counting… \(progress.files.formatted()) \(progress.files == 1 ? "file" : "files") · \(FinderKeys.bytes(progress.bytes))")
+                Text(progress.counting)
                     .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 Spacer(minLength: 0)
                 cancelButton(progress)
             }
         } else {
             HStack(spacing: 6) {
-                Text(speed(progress)).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                Text(progress.speed).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 Spacer(minLength: 0)
                 if let fraction = progress.fraction {
                     Text("\(Int(fraction * 100))%").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
@@ -1633,14 +1662,6 @@ struct CutHUDView: View {
             }
             if itemsShown && progress.total > 1 { transferRows(progress.items) }
         }
-    }
-
-    /// "112 MB/s · about 2 min left"; nothing to say for renames within a disk.
-    private func speed(_ progress: CutHUDState.Progress) -> String {
-        guard progress.bytes > 0 || progress.files > 0 else { return "" }
-        guard let rate = progress.rate else { return "Estimating time…" }
-        let left = progress.secondsLeft.map(FinderKeys.timeLeft) ?? "estimating time…"
-        return progress.bytes > 0 ? "\(FinderKeys.rate(rate)) · \(left)" : left
     }
 
     private func cancelButton(_ progress: CutHUDState.Progress) -> some View {

@@ -1056,6 +1056,14 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
         expect(moving.fraction == 0.25, "the bar goes by bytes")
         let renames = CutHUDState.Progress(transfer: .move, done: 1, total: 4)
         expect(renames.fraction == 0.25, "moves within a disk go by items")
+        var card = CutHUDState.Progress(transfer: .copy, total: 3, bytes: 18_300_000_000, bytesDone: 4_200_000_000)
+        expect(card.summary == "4.2 of 18.3 GB · estimating time…", "the menu bar card waits for a speed before guessing the time")
+        card.rate = 112_000_000; card.secondsLeft = 126
+        expect(card.summary == "4.2 of 18.3 GB · about 2 min left" && renames.summary == "4 items"
+               && CutHUDState.Progress(transfer: .copy, total: 1, scanning: true, files: 1204, bytes: 18_300_000_000).summary == "Counting… 1,204 files · 18.3 GB",
+               "the menu bar card says how far in one line")
+        card.canceling = true
+        expect(card.title == "Canceling…", "the card and the floating panel share their title")
         let failed = CutHUDState.Result(transfer: .copy, count: 1, failures: [.init(url: a, reason: "Permission denied")])
         expect(failed.sticky && failed.failed == 1 && !CutHUDState.Result(transfer: .copy, count: 2).sticky
                && CutHUDState.Result(transfer: .copy, canceled: true).showLength == 3 && CutHUDState.Result(transfer: .copy, seconds: 12).showLength == 5,
@@ -1505,6 +1513,21 @@ func renderPanels(to directory: String) {
     }.padding(8))
     updates.frame = NSRect(origin: .zero, size: updates.fittingSize)
     save(updates, "dashboard-update")
+    // A Finder copy in the update's place: counting, under way with the floating panel put away, and the Finder panel still up.
+    do {
+        let counting = CutHUDState.Progress(transfer: .copy, total: 3, scanning: true, files: 1204, bytes: 18_300_000_000)
+        let copying = CutHUDState.Progress(transfer: .copy, done: 1, total: 3, files: 1204, filesDone: 640, bytes: 18_300_000_000,
+                                           bytesDone: 11_600_000_000, rate: 108_000_000, secondsLeft: 62)
+        let moving = CutHUDState.Progress(transfer: .move, total: 2, files: 300, filesDone: 40, bytes: 6_400_000_000, bytesDone: 900_000_000, rate: 88_000_000, secondsLeft: 70)
+        let transfers = NSHostingView(rootView: HStack(alignment: .top, spacing: 8) {
+            ForEach(Array([(counting, true), (copying, true), (moving, false)].enumerated()), id: \.offset) { _, state in
+                DashboardView(model: model, system: system, hover: DashboardHover(), openSettings: {}, play: {}, previewTransfer: state)
+                    .background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }.padding(8))
+        transfers.frame = NSRect(origin: .zero, size: transfers.fittingSize)
+        save(transfers, "dashboard-transfer")
+    }
     let batteries = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
         ForEach(batteryPreviewStates(), id: \.0) { name, stats in
             VStack(alignment: .leading, spacing: 0) {

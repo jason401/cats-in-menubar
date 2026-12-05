@@ -78,6 +78,8 @@ final class DashboardHover: ObservableObject {
     var rows: [DashboardStat: CGRect] = [:]
     /// A row or button that opens something else closes the panel first.
     var close: () -> Void = {}
+    /// A card that comes or goes measures the panel again.
+    var resize: () -> Void = {}
 }
 
 private struct RowFrames: PreferenceKey {
@@ -104,6 +106,7 @@ struct DashboardView: View {
     var play: () -> Void
     var previewApps: [TidyApp]? = nil   // rendered previews only, without touching the saved settings
     var previewUpdate: (available: String?, progress: UpdateProgress?)? = nil   // rendered previews only, instead of Updater.shared
+    var previewTransfer: (progress: CutHUDState.Progress, hidden: Bool)? = nil   // rendered previews only, instead of FinderShortcuts.shared
 
     /// The stats switched on under Settings → Monitor → Show in the panel (GPU only where the driver reports it).
     private var stats: [DashboardStat] {
@@ -157,6 +160,11 @@ struct DashboardView: View {
             }
             if s.thermal == .serious || s.thermal == .critical {
                 Label("Your Mac is running hot", systemImage: "thermometer.high").font(.caption).foregroundStyle(.orange)
+            }
+            if let transfer = previewTransfer {
+                TransferSpace(progress: transfer.progress, hidden: transfer.hidden, show: {}, cancel: {})
+            } else {
+                TransferBanner(shortcuts: FinderShortcuts.shared, hover: hover)
             }
             if let update = previewUpdate {
                 UpdateSpace(available: update.available, progress: update.progress) {}
@@ -389,6 +397,59 @@ private struct UpdateSpace: View {
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
         }
+    }
+}
+
+/// A Finder move or copy, in the update's place, so it can be followed with the floating panel put away
+/// (or switched off in Settings). Only its own view follows the transfer's frequent changes.
+private struct TransferBanner: View {
+    @ObservedObject var shortcuts: FinderShortcuts
+    let hover: DashboardHover
+    var body: some View {
+        let progress = shortcuts.hud.progress
+        Group {
+            if let progress {
+                TransferSpace(progress: progress, hidden: shortcuts.transferPanelHidden,
+                              show: { shortcuts.hideTransferPanel(false) }, cancel: { shortcuts.cancelTransfer() })
+            }
+        }
+        .onChange(of: progress == nil) { DispatchQueue.main.async { hover.resize() } }
+    }
+}
+
+/// The update card's look: what runs and how far on top, the bar underneath with Show (when the floating panel
+/// is away) and × beside it, so the words keep the card's full width. Only the buttons take clicks.
+private struct TransferSpace: View {
+    let progress: CutHUDState.Progress
+    let hidden: Bool
+    let show: () -> Void
+    let cancel: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: progress.transfer == .move ? "arrow.forward.circle.fill" : "plus.circle.fill")
+                    .font(.system(size: 15)).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(progress.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text(progress.summary).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                Group {
+                    if let fraction = progress.fraction { ProgressView(value: fraction) } else { ProgressView() }
+                }
+                .progressViewStyle(.linear).controlSize(.small)
+                if hidden { UpdatePill(label: "Show", action: show) }
+                Button(action: cancel) { Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .help(progress.handedToFinder ? "Finder is moving the rest; stop it in Finder" : progress.transfer == .move ? "Cancel the move" : "Cancel the copy")
+                    .disabled(progress.canceling || progress.handedToFinder)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
     }
 }
 

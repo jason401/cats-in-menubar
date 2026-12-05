@@ -117,6 +117,7 @@ final class DashboardPanel: NSResponder {
         detail = Self.window(detailHost)
         super.init()
         hover.close = { [weak self] in self?.hide() }
+        hover.resize = { [weak self] in self?.resize() }
         // The "+N" menu of hidden apps: the pointer may leave the panels while it is open.
         let center = NotificationCenter.default
         center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in self?.menuOpen = true }
