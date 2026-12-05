@@ -1028,6 +1028,80 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     let a = URL(fileURLWithPath: "/x/a"), b = URL(fileURLWithPath: "/x/b"), c = URL(fileURLWithPath: "/x/c")
     expect(FinderKeys.remaining([a, b, c], sourceGone: { $0 != b }, arrived: { $0 != c }) == [b, c], "an item counts as moved once gone from its folder and in the new one")
     expect(FinderKeys.position(0, of: 1) == nil && FinderKeys.position(1, of: 3) == "2 of 3", "a move counts items only when there are several")
+    expect(FinderKeys.bytes(18_300_000_000) == "18.3 GB" && FinderKeys.bytes(640_400) == "640 KB" && FinderKeys.bytes(999) == "999 bytes"
+           && FinderKeys.bytes(4_200_000_000, of: 18_300_000_000) == "4.2 of 18.3 GB" && FinderKeys.bytes(300_000, of: 900_000) == "300 of 900 KB",
+           "sizes count in powers of 1000, the part in the whole's unit")
+    expect(FinderKeys.rate(112_400_000) == "112 MB/s" && FinderKeys.rate(8_420_000) == "8.4 MB/s", "the speed keeps a few figures")
+    expect(FinderKeys.timeLeft(4) == "a few seconds left" && FinderKeys.timeLeft(23) == "about 30 sec left" && FinderKeys.timeLeft(130) == "about 2 min left"
+           && FinderKeys.timeLeft(3900) == "about 1 hr 5 min left", "the time left is rounded the way people say it")
+    expect(FinderKeys.duration(12) == "12 s" && FinderKeys.duration(168) == "2 min 48 s" && FinderKeys.duration(3900) == "1 hr 5 min",
+           "a finished transfer says how long it took")
+    expect(FinderKeys.reason(EACCES) == "Permission denied" && FinderKeys.reason(ENOSPC) == "Not enough space"
+           && FinderKeys.reason(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)) == "Permission denied"
+           && FinderKeys.reason(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)) == "Not enough space",
+           "a failed item says why in a few words")
+    expect(FinderKeys.currentPath("/V/Scans/raw/a.mat", in: URL(fileURLWithPath: "/V/Scans")) == "Scans/raw/a.mat"
+           && FinderKeys.currentPath("/V/b.mat", in: URL(fileURLWithPath: "/V/b.mat")) == "b.mat"
+           && FinderKeys.currentPath("/V/Scans2/a", in: URL(fileURLWithPath: "/V/Scans")) == "Scans", "the file being written shows inside its item")
+    do {
+        var rate = TransferRate(at: 0)
+        for step in 0...12 { let t = Double(step) / 4; rate.add(bytes: Int64(t * 100e6), files: step * 5, at: t) }
+        expect(rate.secondsLeft(bytes: 1_000_000_000, files: 5, at: 1) == nil, "no time left is guessed in the first seconds")
+        expect(rate.secondsLeft(bytes: 1_000_000_000, files: 5, at: 3).map { abs($0 - 10) < 0.01 } == true, "at 100 MB/s, 1 GB is ten seconds")
+        expect(rate.secondsLeft(bytes: 0, files: 20, at: 3).map { abs($0 - 1) < 0.01 } == true, "with only empty files left, the file count decides")
+        let a = URL(fileURLWithPath: "/x/a")
+        var moving = CutHUDState.Progress(transfer: .copy, done: 1, total: 3, scanning: true, files: 10, bytes: 400)
+        expect(moving.fraction == nil && moving.left == 1, "the bar waits while the items are measured")
+        moving.scanning = false; moving.bytesDone = 100
+        expect(moving.fraction == 0.25, "the bar goes by bytes")
+        let renames = CutHUDState.Progress(transfer: .move, done: 1, total: 4)
+        expect(renames.fraction == 0.25, "moves within a disk go by items")
+        let failed = CutHUDState.Result(transfer: .copy, count: 1, failures: [.init(url: a, reason: "Permission denied")])
+        expect(failed.sticky && failed.failed == 1 && !CutHUDState.Result(transfer: .copy, count: 2).sticky
+               && CutHUDState.Result(transfer: .copy, canceled: true).showLength == 3 && CutHUDState.Result(transfer: .copy, seconds: 12).showLength == 5,
+               "failures stay until closed; a long transfer's result stays a little longer")
+    }
+    do {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("cats-copy-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("Scans"), sub = source.appendingPathComponent("raw")
+        try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        let big = Data(repeating: 7, count: 3_000_000)
+        try? big.write(to: source.appendingPathComponent("a.bin"))
+        try? Data("hi".utf8).write(to: sub.appendingPathComponent("b.txt"))
+        try? fm.createSymbolicLink(atPath: sub.appendingPathComponent("link").path, withDestinationPath: "b.txt")
+        expect(FinderCopier.measure(source, shouldStop: { false }, report: { _ in }) == .init(bytes: 3_000_002, files: 3),
+               "measuring a folder counts its files and their bytes, a link as a file of none")
+        var last = FinderCopier.Status()
+        let copy = root.appendingPathComponent("Copy")
+        expect(FinderCopier.copy(source, to: copy, clone: false, shouldStop: { false }, report: { last = $0 }) == .copied
+               && last.files == 3 && last.bytes == 3_000_002 && fm.contents(atPath: copy.appendingPathComponent("a.bin").path) == big
+               && (try? fm.destinationOfSymbolicLink(atPath: copy.appendingPathComponent("raw/link").path)) == "b.txt",
+               "a folder copies whole, counting every file and byte, links as links")
+        let clone = root.appendingPathComponent("Clone")
+        expect(FinderCopier.copy(source, to: clone, clone: true, shouldStop: { false }, report: { _ in }) == .copied
+               && fm.contents(atPath: clone.appendingPathComponent("raw/b.txt").path) == Data("hi".utf8), "a copy on one disk may clone")
+        expect(FinderCopier.copy(source, to: copy, clone: false, shouldStop: { false }, report: { _ in }) == .failed(EEXIST)
+               && !fm.fileExists(atPath: copy.appendingPathComponent("Scans").path) && fm.fileExists(atPath: copy.appendingPathComponent("a.bin").path),
+               "a copy never goes into, or removes, an item already there")
+        var calls = 0
+        let stopped = root.appendingPathComponent("Stopped")
+        expect(FinderCopier.copy(source, to: stopped, clone: false, shouldStop: { calls += 1; return calls > 3 }, report: { _ in }) == .canceled
+               && !fm.fileExists(atPath: stopped.path), "a stopped copy ends the whole folder and leaves nothing behind")
+        let link = root.appendingPathComponent("Link"), linkCopy = root.appendingPathComponent("Link copy")
+        try? fm.createSymbolicLink(at: link, withDestinationURL: source)
+        expect(FinderCopier.copy(link, to: linkCopy, clone: false, shouldStop: { false }, report: { _ in }) == .copied
+               && (try? fm.destinationOfSymbolicLink(atPath: linkCopy.path)) == source.path, "a listed link copies as the link")
+        if getuid() != 0 {
+            let locked = sub.appendingPathComponent("locked.txt"), blocked = root.appendingPathComponent("Blocked")
+            try? Data("x".utf8).write(to: locked)
+            chmod(locked.path, 0)
+            expect(FinderCopier.copy(source, to: blocked, clone: false, shouldStop: { false }, report: { _ in }) == .failed(EACCES)
+                   && !fm.fileExists(atPath: blocked.path), "a file that can't be read fails the item, and its partial copy is removed")
+            chmod(locked.path, 0o644)
+        }
+    }
     expect(FinderBridge.literal("a\"b\\c") == "\"a\\\"b\\\\c\"", "paths are quoted for AppleScript")
     expect(Pref.defaults[Pref.finderCutPasteHUD] as? Bool == true, "the cut panel shows unless turned off")
     let bFile = URL(fileURLWithPath: "/A/b.txt"), cFile = URL(fileURLWithPath: "/C/c.txt"), d = URL(fileURLWithPath: "/C/d.txt")
@@ -1465,6 +1539,40 @@ func renderPanels(to directory: String) {
         })
         preview.frame = NSRect(x: 0, y: 0, width: SettingsWindowController.size.width, height: 150)
         save(preview, "settings-update-\(state)")
+    }
+    // The Finder panel during and after a transfer: measuring, under way (items folded, then open), no room, a failure, canceled.
+    do {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        let scans = home.appendingPathComponent("(2026_12_04) IDT Low Frequency (30 MHz, SU8 5um)")
+        let ldv = home.appendingPathComponent("LDV_scan_1205"), map = home.appendingPathComponent("hydrophone_map.mat")
+        let scanning = CutHUDState.Progress(transfer: .copy, total: 3, scanning: true, files: 1204, bytes: 18_300_000_000)
+        var first = CutHUDState.Progress(transfer: .copy, total: 3, name: FinderKeys.currentPath(scans.path + "/raw/scan_012.mat", in: scans),
+                                         files: 1204, filesDone: 300, bytes: 18_300_000_000, bytesDone: 4_200_000_000, rate: 112_000_000, secondsLeft: 126,
+                                         items: [.init(url: scans, bytes: 9_800_000_000, copied: 4_200_000_000, state: .active),
+                                                 .init(url: ldv, bytes: 6_400_000_000), .init(url: map, bytes: 2_100_000_000)])
+        var second = first
+        second.done = 1; second.bytesDone = 11_600_000_000; second.secondsLeft = 62; second.rate = 108_000_000
+        second.name = FinderKeys.currentPath(ldv.path + "/frame_0451.tif", in: ldv)
+        second.items[0].state = .done; second.items[1].state = .active; second.items[1].copied = 1_800_000_000
+        first.items[0].copied = 4_200_000_000
+        let states: [(CutHUDState, Bool)] = [
+            (CutHUDState(progress: scanning), false),
+            (CutHUDState(progress: first), false),
+            (CutHUDState(progress: second), true),
+            (CutHUDState(result: .init(transfer: .copy, space: .init(needed: 18_300_000_000, free: 12_000_000_000, volume: "T7 Shield"), folder: home)), false),
+            (CutHUDState(result: .init(transfer: .copy, count: 2, failures: [.init(url: map, reason: "Permission denied")],
+                                       bytes: 16_200_000_000, seconds: 168, folder: home)), false),
+            (CutHUDState(result: .init(transfer: .move, count: 1, canceled: true, folder: home)), false),
+        ]
+        func row(_ range: Range<Int>) -> some View {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(range, id: \.self) { CutHUDView(shortcuts: .shared, preview: states[$0].0, previewItemsShown: states[$0].1) }
+            }
+        }
+        let finder = NSHostingView(rootView: VStack(alignment: .leading, spacing: 12) { row(0..<3); row(3..<6) }
+            .padding(12).background(Color(nsColor: .underPageBackgroundColor)))
+        finder.frame = NSRect(origin: .zero, size: finder.fittingSize)
+        save(finder, "finder-transfer")
     }
     print("Panels: \(directory)")
 }
