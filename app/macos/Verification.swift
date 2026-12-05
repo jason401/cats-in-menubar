@@ -1062,6 +1062,9 @@ func testFinderKeys(_ expect: (@autoclosure () -> Bool, String) -> Void) {
         expect(card.summary == "4.2 of 18.3 GB · about 2 min left" && renames.summary == "4 items"
                && CutHUDState.Progress(transfer: .copy, total: 1, scanning: true, files: 1204, bytes: 18_300_000_000).summary == "Counting… 1,204 files · 18.3 GB",
                "the menu bar card says how far in one line")
+        var handed = card
+        handed.name = "Finder is moving Raw"; handed.handedToFinder = true
+        expect(handed.summary == "Finder is moving Raw", "the menu bar card says when Finder has taken the rest")
         card.canceling = true
         expect(card.title == "Canceling…", "the card and the floating panel share their title")
         let failed = CutHUDState.Result(transfer: .copy, count: 1, failures: [.init(url: a, reason: "Permission denied")])

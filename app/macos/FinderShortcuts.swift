@@ -441,6 +441,7 @@ struct CutHUDState: Equatable {
         /// One line for the menu bar panel's card: "4.2 of 18.3 GB · about 2 min left".
         var summary: String {
             if scanning { return counting }
+            if handedToFinder, !name.isEmpty { return name }
             guard bytes > 0 else { return speed.isEmpty ? (total == 1 ? "1 item" : "\(total) items") : speed }
             let left = rate == nil ? "estimating time…" : secondsLeft.map(FinderKeys.timeLeft) ?? "estimating time…"
             return "\(FinderKeys.bytes(bytesDone, of: bytes)) · \(left)"
@@ -568,6 +569,8 @@ final class FinderShortcuts: ObservableObject {
             return ((cutPaste || pasteImages) && trusted, !cutPaste || (!copyAdds && batch.kind == .copy), collectImages)
         }
         if clearBatch { reset() }
+        // With the floating panel switched off, Show would have nothing to bring back.
+        if transferPanelHidden && !locked({ showHUD }) { transferPanelHidden = false }
         setFinderFront(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Self.finderID)
         if wanted && thread == nil { start() } else if !wanted && thread != nil { stop() }
         if watchImages { startImageWatch() } else { stopImageWatch() }

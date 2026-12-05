@@ -407,13 +407,14 @@ private struct TransferBanner: View {
     let hover: DashboardHover
     var body: some View {
         let progress = shortcuts.hud.progress
-        Group {
-            if let progress {
-                TransferSpace(progress: progress, hidden: shortcuts.transferPanelHidden,
-                              show: { shortcuts.hideTransferPanel(false) }, cancel: { shortcuts.cancelTransfer() })
-            }
+        // A Group hands its modifiers to its children, so with no card an onChange there never runs;
+        // the card itself tells the panel when it comes and goes.
+        if let progress {
+            TransferSpace(progress: progress, hidden: shortcuts.transferPanelHidden,
+                          show: { shortcuts.hideTransferPanel(false) }, cancel: { shortcuts.cancelTransfer() })
+                .onAppear { DispatchQueue.main.async { hover.resize() } }
+                .onDisappear { DispatchQueue.main.async { hover.resize() } }
         }
-        .onChange(of: progress == nil) { DispatchQueue.main.async { hover.resize() } }
     }
 }
 
@@ -424,6 +425,7 @@ private struct TransferSpace: View {
     let hidden: Bool
     let show: () -> Void
     let cancel: () -> Void
+    private var cancelOff: Bool { progress.canceling || progress.handedToFinder }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -444,8 +446,10 @@ private struct TransferSpace: View {
                 Button(action: cancel) { Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
                     .help(progress.handedToFinder ? "Finder is moving the rest; stop it in Finder" : progress.transfer == .move ? "Cancel the move" : "Cancel the copy")
-                    .disabled(progress.canceling || progress.handedToFinder)
+                    .disabled(cancelOff)
+                    .opacity(cancelOff ? 0.35 : 1)
             }
+            .frame(height: 22) // the Show pill's height, so the card keeps its size when Show comes and goes
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
