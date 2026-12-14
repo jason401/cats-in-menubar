@@ -1,21 +1,26 @@
 import Cocoa
 
 // Each artwork set is one authored sheet, `sheets/<coat>.png`, with its table of contents in `sheets/<coat>.json`:
-// 128 equal cells (8 x 16), unused cells transparent. Coats without their own sheet use orange.
+// 256 equal cells (8 x 32), unused cells transparent. Coats without their own sheet use orange.
 // The build measures each pose and writes the menu bar copies; it never crops, fits or rescales a single pose.
 // Every behavior's cells in play order. The app finds poses only by these names.
 let poseNames = ["stand", "idle", "walk", "run", "turn", "sitDown", "sit", "loafDown", "loaf", "sleepDown", "sleep",
                  "groom", "stretch", "yawn", "crouch", "creep", "wiggle", "pounce", "bat", "held"]
 struct AtlasSource: Decodable {
+    var columns: Int, rows: Int
     var cellWidth: Int; var cellHeight: Int; var headX: Double; var ground: Double
     var pixelsPerPoint: Double; var frameCount: Int; var walkStride: Double
+    var creepStride: Double
+    var referenceMs: [String: Double]
     var animations: [String: [Int]]
 }
 struct SheetFrame: Codable { var lift: Double; var left: Double; var right: Double }
 struct SheetInfo: Codable {
-    var columns = 8, rows = 16, cellWidth: Int, cellHeight: Int
+    var columns: Int, rows: Int, cellWidth: Int, cellHeight: Int
     var headX: Double, ground: Double
     var pixelsPerPoint: Double, walkStride: Double
+    var creepStride: Double
+    var referenceMs: [String: Double]
     var animations: [String: [Int]]
     var frames: [SheetFrame]
     var variants: [String: [Int]]   // "<density>x-<size>": cell width and height in screen pixels
@@ -53,13 +58,21 @@ func writePNG(_ image: CGImage, _ url: URL) throws {
     try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: url)
 }
 func writeSheet(_ frames: [CGImage], to folder: URL, source: AtlasSource) throws {
-    precondition(source.pixelsPerPoint > 0 && source.walkStride > 0)
-    let info0 = SheetInfo(cellWidth: source.cellWidth, cellHeight: source.cellHeight, headX: source.headX, ground: source.ground,
-                          pixelsPerPoint: source.pixelsPerPoint, walkStride: source.walkStride, animations: source.animations,
+    precondition(source.pixelsPerPoint > 0 && source.walkStride > 0 && source.creepStride > 0)
+    let info0 = SheetInfo(columns: source.columns, rows: source.rows, cellWidth: source.cellWidth, cellHeight: source.cellHeight, headX: source.headX, ground: source.ground,
+                          pixelsPerPoint: source.pixelsPerPoint, walkStride: source.walkStride,
+                          creepStride: source.creepStride, referenceMs: source.referenceMs, animations: source.animations,
                           frames: [], variants: [:])
     let named = poseNames.map { info0.animations[$0] ?? [] }
     precondition(named.allSatisfy { !$0.isEmpty && $0.allSatisfy(frames.indices.contains) }, "Every pose needs cells inside the sheet")
     precondition(Set(named.joined()).count == named.joined().count, "A cell belongs to one pose")
+    precondition(named.joined().count == frames.count, "Every occupied cell must belong to a pose")
+    for pose in poseNames {
+        let count = source.animations[pose]!.count
+        let still = ["stand", "sit", "loaf"].contains(pose)
+        precondition(still ? count == 1 : (4...32).contains(count), "Invalid frame count for \(pose)")
+        precondition(still || (source.referenceMs[pose] ?? 0) > 0, "Missing duration for \(pose)")
+    }
     precondition(frames.count <= info0.columns * info0.rows, "More frames than sheet cells")
     // Paws go on the ground line per frame; a gallop or pounce moves as a whole, so only true flight frames leave the ground.
     let extents = frames.map(extent)
@@ -110,13 +123,14 @@ for name in names {
     guard let atlas = NSBitmapImageRep(data: try Data(contentsOf: atlasURL))?.cgImage else { fatalError("Cannot decode \(atlasURL.path)") }
     let source = try JSONDecoder().decode(AtlasSource.self, from: Data(contentsOf: input.appendingPathComponent("\(coat).json")))
     let w = source.cellWidth, h = source.cellHeight, count = source.frameCount
-    precondition(w > 0 && h > 0 && count > 0 && count <= 128)
-    precondition(atlas.width == w * 8 && atlas.height == h * 16, "\(coat) sheet must be 8 columns x 16 rows of \(w) x \(h)")
+    precondition(source.columns == 8 && source.rows == 32)
+    precondition(w > 0 && h > 0 && count > 0 && count <= 256)
+    precondition(atlas.width == w * 8 && atlas.height == h * 32, "\(coat) sheet must be 8 columns x 32 rows of \(w) x \(h)")
     let frames = (0..<count).map { index in
         atlas.cropping(to: CGRect(x: index % 8 * w, y: index / 8 * h, width: w, height: h))!
     }
     precondition(frames.allSatisfy { extent($0).right > extent($0).left }, "\(coat) sheet has an empty pose")
-    for index in count..<128 {
+    for index in count..<256 {
         let empty = atlas.cropping(to: CGRect(x: index % 8 * w, y: index / 8 * h, width: w, height: h))!
         precondition(extent(empty).right == 0, "Reserved \(coat) cell \(index) must be empty")
     }
@@ -124,4 +138,4 @@ for name in names {
     prepared.insert(coat)
 }
 try JSONEncoder().encode(resolved).write(to: output.appendingPathComponent("coats.json"))
-print("Prepared 128-cell sheets (8 x 16); coat fallback: \(resolved)")
+print("Prepared 256-cell sheets (8 x 32); coat fallback: \(resolved)")

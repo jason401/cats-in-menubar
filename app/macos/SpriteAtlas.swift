@@ -1,15 +1,17 @@
 import Cocoa
+import ImageIO
 
 /// Each cat owns its artwork. No runtime recoloring or rectangular coat masks.
 enum SpriteAtlas {
-    /// One sprite sheet per artwork set: 128 equal cells (8 x 16), unused cells empty.
+    /// One sprite sheet per artwork set: 256 equal cells (8 x 32), unused cells empty.
     /// The build also writes copies already shrunk for the menu bar: `sheet-<density>x-<size>.png`.
     struct Sheet: Decodable {
         struct Frame: Decodable { var lift: Double; var left: Double; var right: Double }
         var columns: Int, rows: Int, cellWidth: Int, cellHeight: Int
         var headX: Double, ground: Double
         var pixelsPerPoint: Double
-        var walkStride: Double
+        var walkStride: Double, creepStride: Double
+        var referenceMs: [String: Double]
         var animations: [String: [Int]]
         var frames: [Frame]
         var variants: [String: [Int]]
@@ -25,7 +27,7 @@ enum SpriteAtlas {
     }
     private static func sheet(for coat: Int) -> Sheet? { artworkName(for: coat).flatMap(sheet) }
     static var frameCount: Int { sheet(for: 0)?.frames.count ?? 0 }
-    static let cellCount = 128
+    static let cellCount = 256
     /// Every behavior's cells, in play order, from the sheet's own table of contents (`animations` in sheet.json).
     /// Code asks for poses by name, so artwork can be reordered or given more frames without touching code.
     enum Pose: String, CaseIterable {
@@ -60,8 +62,8 @@ enum SpriteAtlas {
         guard let folder, resolvedCoats.count == 8 else { return false }
         return Set(resolvedCoats).allSatisfy { name in
             let named = Pose.allCases.compactMap { sheet(name)?.animations[$0.rawValue] }
-            guard let sheet = sheet(name), sheet.frames.count <= cellCount, sheet.columns == 8, sheet.rows == 16,
-                  sheet.pixelsPerPoint > 0, sheet.walkStride > 0, named.count == Pose.allCases.count,
+            guard let sheet = sheet(name), sheet.frames.count <= cellCount, sheet.columns == 8, sheet.rows == 32,
+                  sheet.pixelsPerPoint > 0, sheet.walkStride > 0, sheet.creepStride > 0, named.count == Pose.allCases.count,
                   named.allSatisfy({ !$0.isEmpty && $0.allSatisfy(sheet.frames.indices.contains) }),
                   Set(named.joined()).count == named.joined().count else { return false }
             return (["sheet.png"] + sheet.variants.keys.map { "sheet-\($0).png" }).allSatisfy {
@@ -71,41 +73,63 @@ enum SpriteAtlas {
     }
     // Leg frames advance with distance walked, so feet never slide: slow down and the legs slow down too.
     // Strides scale with cat size like travel speed does, so every size keeps the same rhythm
-    // (at cruising speed this equals 10 fps walking, 16 fps running, 5 fps creeping).
     static var walkStride: Double { walkStride(for: 0) }
-    static let runStride = 29.0    // pt per 8-frame gallop, adult
-    static let creepStride = 4.8   // pt per 4-frame creep, adult
-    static var walkFPS: Double { Double(cells(.walk, coat: 0).count) * Colony.walkSpeed / walkStride }
-    static let runFPS = 16.0       // reference cadence at 58 pt/s
+    static let runStride = 29.0
+    static var runFPS: Double { Double(cells(.run, coat: 0).count) * 58 / runStride }
+
+    static func duration(_ pose: Pose, coat: Int) -> Double {
+        guard let ms = sheet(for: coat)?.referenceMs[pose.rawValue], ms > 0 else { return 1 }
+        return ms / 1000
+    }
+
+    // Each segment keeps its own timing, including when the rest ladder plays backwards.
+    static func transitionEnds(_ sequence: [Int], coat: Int) -> [Double] {
+        var elapsed = 0.0
+        return sequence.map { index in
+            if let pose = pose(of: index, coat: coat)?.pose {
+                switch pose {
+                case .sit, .loaf: elapsed += 0.09
+                default: elapsed += duration(pose, coat: coat) / Double(cells(pose, coat: coat).count)
+                }
+            }
+            return elapsed
+        }
+    }
+
     static func frameIndex(_ cat: Cat) -> Int {
         func at(_ pose: Pose, _ step: Int) -> Int { cell(pose, step, coat: cat.coat) }
         func count(_ pose: Pose) -> Int { max(1, cells(pose, coat: cat.coat).count) }
-        func loop(_ pose: Pose, _ fps: Double) -> Int { at(pose, Int(max(0, cat.elapsed) * fps)) }
-        func once(_ pose: Pose, _ seconds: Double) -> Int { at(pose, min(count(pose) - 1, Int(max(0, cat.elapsed) / seconds * Double(count(pose))))) }
+        func seconds(_ pose: Pose) -> Double { duration(pose, coat: cat.coat) }
+        func loop(_ pose: Pose, period: Double? = nil) -> Int {
+            let phase = max(0, cat.elapsed).truncatingRemainder(dividingBy: period ?? seconds(pose))
+            return once(pose, elapsed: phase, period: period)
+        }
+        func once(_ pose: Pose, elapsed: Double, period: Double? = nil) -> Int {
+            let n = count(pose)
+            let progress = max(0, elapsed) / (period ?? seconds(pose))
+            return at(pose, min(n - 1, Int(progress * Double(n))))
+        }
         func cycle(_ pose: Pose, _ stride: Double) -> Int { at(pose, Int(max(0, cat.gait) / (stride * cat.size.scale) * Double(count(pose)))) }
         let stopped = abs(cat.velocity) < 1.5 * cat.size.scale
         let stand = at(.stand, 0)
-        // Idle sways through its cells and back (1, 2, 3, 2 for three cells).
-        let sway = Array(0..<count(.idle)) + Array((1..<max(1, count(.idle) - 1)).reversed())
-        let idle = cat.elapsed > 1 && cat.turnCooldown <= 0 ? at(.idle, sway[Int(cat.elapsed * 1.5) % sway.count]) : stand
+        let idle = cat.elapsed > 1 && cat.turnCooldown <= 0 ? loop(.idle) : stand
         let walking = stopped ? idle : cycle(.walk, walkStride(for: cat.coat))
         let running = stopped ? stand : cycle(.run, runStride)
-        if cat.escaping { return loop(.held, 4) }
+        if cat.escaping { return loop(.held, period: 0.5) }
         switch cat.action {
-        case .sleeping: return loop(.sleep, 0.65)
+        case .sleeping: return loop(.sleep)
         case .loafing: return at(.loaf, 0)
         case .sitting:
             let yawn = max(0, cat.elapsed - 4).truncatingRemainder(dividingBy: 12)
-            return cat.elapsed > 4 && yawn < 0.6 ? at(.yawn, min(count(.yawn) - 1, Int(yawn * 4))) : at(.sit, 0)
-        case .held: return loop(.held, abs(cat.swing) > 5 ? 4 : 1.5)
-        case .grooming: return loop(.groom, 4)
-        case .stretching: return once(.stretch, Colony.stretchTime)
+            return cat.elapsed > 4 && yawn < seconds(.yawn) ? once(.yawn, elapsed: yawn) : at(.sit, 0)
+        case .held: return loop(.held, period: abs(cat.swing) > 5 ? 0.5 : nil)
+        case .grooming: return loop(.groom)
+        case .stretching: return once(.stretch, elapsed: cat.elapsed)
         case .stalking:
-            if cat.wiggle > 0 { return loop(.wiggle, 5) }
-            // The medium crouch (first crouch cell) sits closest to the creeping height, so starting to creep does not pop up.
-            if stopped { return at(.crouch, 0) }
-            return cycle(.creep, creepStride)
-        case .pouncing: return once(.pounce, 0.45)
+            if cat.wiggle > 0 { return loop(.wiggle) }
+            if stopped { return loop(.crouch) }
+            return cycle(.creep, sheet(for: cat.coat)?.creepStride ?? walkStride)
+        case .pouncing: return once(.pounce, elapsed: cat.elapsed)
         case .hopping:
             // Running to (or from) a far tower, then the jump itself.
             guard let q = cat.hopJump else { return cycle(.run, runStride) }
@@ -117,9 +141,9 @@ enum SpriteAtlas {
             if !stopped { return walking }
             // One swipe right after hitting the ball, then sit and watch; crouch again just before the next swipe.
             let sinceBat = cat.phase - cat.batAt
-            if sinceBat < 0.3 { return at(.bat, sinceBat < 0.15 ? 0 : 1) }
+            if sinceBat < seconds(.bat) { return once(.bat, elapsed: sinceBat) }
             if cat.pounceCooldown > 0.35 { return at(.sit, 0) }
-            return at(.crouch, 0)
+            return loop(.crouch)
         }
     }
     /// Rest poses are connected by their actual in-between art; other changes retain Claude's short blend.
@@ -148,19 +172,27 @@ enum SpriteAtlas {
         guard let name = artworkName(for: coat), let sheet = sheet(name), index >= 0, index < sheet.columns * sheet.rows else { return nil }
         let key = "\(name)/\(variant ?? "full")/\(index)"
         if let known = cells[key] { return known }
+        guard let cut = bitmap(index, coat: coat, variant: variant) else { return nil }
+        let pixelsPerPoint = variant == nil ? 1 : CGFloat(Int(variant!.prefix(1)) ?? 1)
+        let result = NSImage(cgImage: cut, size: NSSize(width: CGFloat(cut.width) / pixelsPerPoint, height: CGFloat(cut.height) / pixelsPerPoint))
+        cells[key] = result
+        return result
+    }
+    /// Keep PNG decoding and cropping independent of the screen's graphics context.
+    static func bitmap(_ index: Int, coat: Int, variant: String? = nil) -> CGImage? {
+        guard let name = artworkName(for: coat), let sheet = sheet(name),
+              (0..<(sheet.columns * sheet.rows)).contains(index) else { return nil }
         let file = variant.map { "sheet-\($0).png" } ?? "sheet.png"
         let size = variant.flatMap { sheet.variants[$0] } ?? [sheet.cellWidth, sheet.cellHeight]
         guard size.count == 2, let image = sheetImage("\(name)/\(file)"),
               let cut = image.cropping(to: CGRect(x: index % sheet.columns * size[0], y: index / sheet.columns * size[1], width: size[0], height: size[1]))
         else { return nil }
-        let pixelsPerPoint = variant == nil ? 1 : CGFloat(Int(variant!.prefix(1)) ?? 1)
-        let result = NSImage(cgImage: cut, size: NSSize(width: CGFloat(size[0]) / pixelsPerPoint, height: CGFloat(size[1]) / pixelsPerPoint))
-        cells[key] = result
-        return result
+        return cut
     }
     private static func sheetImage(_ path: String) -> CGImage? {
         if let known = sheetImages[path] { return known }
-        guard let url = folder?.appendingPathComponent(path), let image = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        guard let url = folder?.appendingPathComponent(path), let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         sheetImages[path] = image
         return image
     }
@@ -200,7 +232,7 @@ enum SpriteAtlas {
             let q = CGFloat(jump)
             scale *= cat.hopIn ? 1 - 0.55 * q * q : 0.45 + 0.55 * q
             lift = sin(q * .pi) * 7
-        } else if cat.action == .pouncing { lift = sin(min(1, cat.elapsed / 0.45) * .pi) * 4.5 }
+        } else if cat.action == .pouncing { lift = sin(min(1, cat.elapsed / duration(.pounce, coat: cat.coat)) * .pi) * 4.5 }
         let factor = scale / sheet.pixelsPerPoint
         let breathing: CGFloat = [.sleeping, .loafing].contains(cat.action) ? 1 + sin(cat.phase * 1.5) * 0.015 : 1
         // In the menu bar (scale 1) draw the cell from the sheet shrunk at build time for this screen and cat size,

@@ -391,6 +391,8 @@ final class HabitatView: NSView {
         var fromDirection = 1.0
         var since = 0.0
         var sequence: [Int] = []
+        var frameEnds: [Double] = []
+        var duration: Double { frameEnds.last ?? 0 }
         var sequenceDirection = 1.0
     }
     private var shown: [Int: Shown] = [:]
@@ -398,7 +400,7 @@ final class HabitatView: NSView {
     /// True while some cat is blending between poses; the app keeps full frame rate for it.
     var blending: Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        return shown.values.contains { $0.fromFrame >= 0 && now - $0.since < max(HabitatView.blendTime, Double($0.sequence.count) * 0.09) }
+        return shown.values.contains { $0.fromFrame >= 0 && now - $0.since < max(HabitatView.blendTime, $0.duration) }
     }
     private func drawCat(_ i: Int, baseline: CGFloat) {
         let cat = colony.cats[i]
@@ -407,18 +409,18 @@ final class HabitatView: NSView {
         let frame = SpriteAtlas.frameIndex(cat)
         let now = ProcessInfo.processInfo.systemUptime
         var memory = shown[i] ?? Shown(frame: frame, direction: cat.direction)
-        let inTransition = now - memory.since < Double(memory.sequence.count) * 0.09
+        let inTransition = now - memory.since < memory.duration
             && !cat.dangling && cat.action != .hopping
         let turn = SpriteAtlas.cells(.turn, coat: cat.coat)
         if (!inTransition && SpriteAtlas.group(frame, coat: cat.coat) != SpriteAtlas.group(memory.frame, coat: cat.coat)) || cat.direction != memory.direction {
             let old = memory
             memory = Shown(frame: frame, direction: cat.direction, fromFrame: old.frame, fromDirection: old.direction, since: now)
             memory.sequence = cat.direction != old.direction ? turn : SpriteAtlas.transition(from: old.frame, to: frame, coat: cat.coat)
+            memory.frameEnds = SpriteAtlas.transitionEnds(memory.sequence, coat: cat.coat)
             memory.sequenceDirection = cat.direction != old.direction ? old.direction : cat.direction
         } else { memory.frame = frame }
         shown[i] = memory
-        let step = Int(max(0, now - memory.since) / 0.09)
-        if memory.sequence.indices.contains(step), !cat.dangling && cat.action != .hopping {
+        if let step = memory.frameEnds.firstIndex(where: { now - memory.since < $0 }), !cat.dangling && cat.action != .hopping {
             var at = point
             if memory.sequence == turn {
                 // Turn in place: slide the body's middle from where it was to where the turned pose will be,

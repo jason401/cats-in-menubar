@@ -20,7 +20,7 @@ struct WheelPace {
         case .run: if cpu < 0.04 { gait = .rest } else if cpu < 0.18 { gait = .walk }
         }
     }
-    /// Cells per second the cat steps through (0 = holds still) and how fast the teeth turn.
+    /// Reference steps per second (0 = holds still) and how fast the teeth turn.
     /// Low Power Mode caps the frame rate at 12 fps and slows the wheel with it, so each frame turns
     /// the same angle and the teeth never seem to spin backwards.
     struct Motion: Equatable { var frameRate: Double; var degreesPerSecond: Double }
@@ -35,7 +35,7 @@ struct WheelPace {
             let t = min(1, max(0, (cpu - 0.05) / 0.15))
             full = Motion(frameRate: 6 + 4 * t, degreesPerSecond: 25 + 15 * t)
         case .run:
-            // Gallop 1 → 3 strides a second (8 cells each), wheel 60 → 180°/s.
+            // Gallop 1 → 3 strides a second (8 reference steps each), wheel 60 → 180°/s.
             let t = min(1, max(0, (cpu - 0.2) / 0.8))
             full = Motion(frameRate: 8 * (1 + 2 * t), degreesPerSecond: 60 + 120 * t)
         }
@@ -208,8 +208,12 @@ final class WheelOverlayView: NSView {
     static func cell(_ gait: WheelPace.Gait, step: Int, coat: Int) -> Int {
         switch gait {
         case .rest: return SpriteAtlas.cell(.loaf, 0, coat: coat)
-        case .walk: return SpriteAtlas.cell(.walk, step, coat: coat)
-        case .run: return SpriteAtlas.cell(.run, step, coat: coat)
+        case .walk, .run:
+            // Keep the wheel and AI Face cadence independent of the artwork density.
+            let steps = gait == .walk ? 16 : 8
+            let pose: SpriteAtlas.Pose = gait == .walk ? .walk : .run
+            let count = SpriteAtlas.cells(pose, coat: coat).count
+            return SpriteAtlas.cell(pose, (step % steps) * count / steps, coat: coat)
         }
     }
     /// Draws one cell with its paws on the band's inner edge and its body centered on the hub.

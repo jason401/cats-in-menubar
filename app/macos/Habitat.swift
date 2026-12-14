@@ -241,7 +241,7 @@ final class Colony {
     var wheelTurnCompleted: (() -> Void)?  // a baton pass landed; appearance edits do not end a turn
     private var lastWheelOut: Int?   // the coat that last left the wheel, not sent straight back in
     static let hopTime = 0.55
-    static let turnTime = 0.36  // four turn-around frames at 0.09 s
+    static let turnTime = 0.36  // Keep movement paused for the full turn.
     var random: () -> Double
     init(count: Int = 3, random: @escaping () -> Double = { Double.random(in: 0..<1) }) {
         self.random = random

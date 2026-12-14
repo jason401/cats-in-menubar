@@ -3,7 +3,7 @@ import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
 
-func runSelfTests() {
+func runSelfTests(spritesOnly: Bool = false) {
     var checks = 0
     func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
         checks += 1
@@ -15,12 +15,12 @@ func runSelfTests() {
     for coat in 0..<8 {
         let slug = ["orange", "black", "white", "silver", "cream", "tuxedo", "calico", "siamese"][coat]
         let ownExists = FileManager.default.fileExists(atPath: Bundle.main.resourceURL!.appendingPathComponent("Cats/\(slug)/sheet.json").path)
-        expect(SpriteAtlas.artworkName(for: coat) == (ownExists ? slug : "orange"), "missing v3 coats share orange without changing preferences")
+        expect(SpriteAtlas.artworkName(for: coat) == (ownExists ? slug : "orange"), "missing coats share orange without changing preferences")
         for action in CatAction.allCases {
             for tick in 0..<100 {
                 var cat = Cat(x: 0, destination: 100, action: action, coat: coat)
                 cat.phase = Double(tick) * 0.1; cat.elapsed = cat.phase; cat.gait = Double(tick); cat.velocity = 15
-                expect((0..<SpriteAtlas.frameCount).contains(SpriteAtlas.frameIndex(cat)), "v3 animation frame stays in range")
+                expect((0..<SpriteAtlas.frameCount).contains(SpriteAtlas.frameIndex(cat)), "animation frame stays in range")
             }
         }
     }
@@ -28,6 +28,45 @@ func runSelfTests() {
     let restLadder = cells(.sitDown) + cells(.sit) + cells(.loafDown) + cells(.loaf) + cells(.sleepDown)
     expect(SpriteAtlas.transition(from: cells(.stand)[0], to: cells(.sleep)[0], coat: 0) == restLadder, "rest transition reaches sleep through sitting and loaf")
     expect(SpriteAtlas.transition(from: cells(.sleep)[0], to: cells(.stand)[0], coat: 0) == Array(restLadder.reversed()), "waking reverses the transition art")
+    // The same amount of time or travel must still play a whole cycle after adding cells.
+    for coat in 0..<8 {
+        let turn = SpriteAtlas.cells(.turn, coat: coat)
+        let end = SpriteAtlas.transitionEnds(turn, coat: coat).last ?? 0
+        expect(abs(end - Colony.turnTime) < 0.0001, "turn animation matches the movement pause")
+        for sequence in [restLadder, Array(restLadder.reversed())] {
+            let ends = SpriteAtlas.transitionEnds(sequence, coat: coat)
+            expect(abs((ends.last ?? 0) - 0.81) < 0.0001, "rest transitions keep their original total duration")
+        }
+        let timed: [(CatAction, SpriteAtlas.Pose, Double)] = [
+            (.walking, .idle, 2.68), (.sleeping, .sleep, 3.08), (.sitting, .yawn, 0.6),
+            (.held, .held, 1.32), (.grooming, .groom, 1), (.stretching, .stretch, Colony.stretchTime),
+            (.stalking, .wiggle, 0.4), (.stalking, .crouch, 1.6), (.pouncing, .pounce, 0.45), (.playing, .bat, 0.3)
+        ]
+        for (action, pose, duration) in timed {
+            let frames = SpriteAtlas.cells(pose, coat: coat)
+            var cat = Cat(x: 0, destination: 0, action: action, coat: coat)
+            for (step, expected) in frames.enumerated() {
+                let t = duration * (Double(step) + 0.5) / Double(frames.count)
+                cat.elapsed = t + (pose == .yawn ? 4 : pose == .idle ? duration : 0)
+                cat.batAt = 0; cat.phase = t; cat.wiggle = pose == .wiggle ? 1 : 0
+                expect(SpriteAtlas.frameIndex(cat) == expected, "timed pose \(pose) reaches step \(step)")
+            }
+        }
+        for size in CatSize.allCases {
+            var cat = Cat(x: 0, destination: 100, action: .stalking, coat: coat, size: size)
+            cat.velocity = 6 * size.scale
+            let frames = SpriteAtlas.cells(.creep, coat: coat)
+            for i in 0...frames.count {
+                cat.gait = (Double(i) + 0.1) * 9.6 * size.scale / Double(frames.count)
+                expect(SpriteAtlas.frameIndex(cat) == frames[i % frames.count], "long stalking stride follows distance")
+            }
+        }
+        for (gait, steps) in [(WheelPace.Gait.walk, 16), (.run, 8)] {
+            let ids = (0..<steps).map { WheelOverlayView.cell(gait, step: $0, coat: coat) }
+            expect(Set(ids).count == steps && WheelOverlayView.cell(gait, step: steps, coat: coat) == ids[0],
+                   "wheel and streamed cat preserve stride cadence")
+        }
+    }
     // The sheet's table of contents names every behavior; each named cell is drawn, each cell belongs to one pose.
     for pose in SpriteAtlas.Pose.allCases {
         expect(!cells(pose).isEmpty, "\(pose) has cells in the sheet")
@@ -35,30 +74,36 @@ func runSelfTests() {
     }
     let walkCells = cells(.walk)
     expect(walkCells == Array(walkCells[0]..<walkCells[0] + walkCells.count), "the walk sits in one unbroken run of cells")
-    // Every artwork set is one 128-cell sprite sheet, plus copies shrunk for 1x/2x screens and each cat size.
+    // Every artwork set is one 256-cell sprite sheet, plus copies shrunk for 1x/2x screens and each cat size.
     for name in Set((0..<8).compactMap(SpriteAtlas.artworkName)) {
         let sheet = SpriteAtlas.sheet(name)!
-        expect(sheet.columns == 8 && sheet.rows == 16 && (62...128).contains(sheet.frames.count), "\(name) sheet is 8 x 16 cells")
+        expect(sheet.columns == 8 && sheet.rows == 32 && (187...256).contains(sheet.frames.count), "\(name) sheet is 8 x 32 cells")
         for density in [1, 2] { for size in CatSize.allCases {
             let cells = sheet.variants[SpriteAtlas.variant(for: size, density: density)]
             let expected = [sheet.cellWidth, sheet.cellHeight].map { Int((Double($0) * (1 / sheet.pixelsPerPoint) * size.scale * Double(density)).rounded()) }
             expect(cells == expected, "\(name) \(density)x \(size) cells are the menu bar pixel size: \(String(describing: cells))")
         }}
     }
-    func coverage(_ image: NSImage?) -> Int {
-        guard let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return -1 }
+    func coverage(_ image: CGImage?) -> Int {
+        guard let cg = image else { return -1 }
         let rep = NSBitmapImageRep(cgImage: cg)
         var solid = 0
         for y in Swift.stride(from: 0, to: cg.height, by: 2) { for x in Swift.stride(from: 0, to: cg.width, by: 2) where rep.colorAt(x: x, y: y)!.alphaComponent > 0.4 { solid += 1 } }
         return solid
     }
     for index in 0..<SpriteAtlas.cellCount {
-        let filled = coverage(SpriteAtlas.cell(index, coat: 0)) > 0
+        let filled = coverage(SpriteAtlas.bitmap(index, coat: 0)) > 0
         expect(filled == (index < SpriteAtlas.frameCount), "cell \(index) is \(index < SpriteAtlas.frameCount ? "a frame" : "empty, reserved for new art")")
     }
-    for index in [0, 6, 26, 33, 60] {
-        let small = SpriteAtlas.cell(index, coat: 0, variant: SpriteAtlas.variant(for: .adult, density: 1))
-        expect(small?.size.width == CGFloat(Int((Double(SpriteAtlas.sheet(SpriteAtlas.artworkName(for: 0)!)!.cellWidth) / SpriteAtlas.sheet(SpriteAtlas.artworkName(for: 0)!)!.pixelsPerPoint).rounded())) && coverage(small) > 20, "1x adult cell \(index) is drawn and sized in points")
+    for index in [0, 6, 26, 33, 60, 132, 186] {
+        let variant = SpriteAtlas.variant(for: .adult, density: 1)
+        let bitmap = SpriteAtlas.bitmap(index, coat: 0, variant: variant)
+        let sheet = SpriteAtlas.sheet(SpriteAtlas.artworkName(for: 0)!)!
+        let width = Int((Double(sheet.cellWidth) / sheet.pixelsPerPoint).rounded())
+        expect(bitmap?.width == width && coverage(bitmap) > 20, "1x adult cell \(index) is drawn at native size")
+        if !spritesOnly {
+            expect(SpriteAtlas.cell(index, coat: 0, variant: variant)?.size.width == CGFloat(width), "adult cell has the correct point size")
+        }
     }
     // Check the complete authored walk, including appended cells, instead of assuming contiguous IDs.
     let walkIDs = cells(.walk)
@@ -73,10 +118,10 @@ func runSelfTests() {
             cat.gait += SpriteAtlas.walkStride * size.scale
             expect(SpriteAtlas.frameIndex(cat) == expected, "walk wraps without dropping or repeating a phase")
         }
-        let cg = SpriteAtlas.cell(expected, coat: 0)!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let cg = SpriteAtlas.bitmap(expected, coat: 0)!
         uniqueWalkArt.insert(NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])!)
     }
-    expect(uniqueWalkArt.count == walkIDs.count, "walk does not repeat eight pictures to fake sixteen")
+    expect(uniqueWalkArt.count == walkIDs.count, "every walk frame has distinct artwork")
     let nativeSheet = SpriteAtlas.sheet(SpriteAtlas.artworkName(for: 0)!)!
     for id in walkIDs {
         let edges = nativeSheet.frames[id]
@@ -89,7 +134,7 @@ func runSelfTests() {
     for index in walkIDs + cells(.run) {
         let sheet = SpriteAtlas.sheet(SpriteAtlas.artworkName(for: 0)!)!
         let registrationScale = sheet.pixelsPerPoint / 7.5
-        let image = SpriteAtlas.cell(index, coat: 0)!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let image = SpriteAtlas.bitmap(index, coat: 0)!
         let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -212,6 +257,10 @@ func runSelfTests() {
         expect(abs(held.cats[0].heldLean) < 0.01 && SpriteAtlas.cells(.held, coat: coat).contains(SpriteAtlas.frameIndex(held.cats[0])), "held sway damps to rest")
         held.release(0)
         expect(held.cats[0].action == .grooming, "drop returns to grooming")
+    }
+    if spritesOnly {
+        print("PASS: \(checks) sprite and motion assertions")
+        return
     }
     // Power levels follow CPU headroom with smoothing and a gap between thresholds.
     var governor = PowerGovernor()
@@ -826,7 +875,7 @@ func renderPreview(to path: String) {
     let label: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.lightGray]
     func sample(_ action: CatAction, coat: Int, velocity: Double = 0, phase: Double = 1.3, elapsed: Double = 0, wiggle: Double = 0, swing: Double = 0) -> Cat {
         var cat = Cat(x: 0, destination: 0, action: action, phase: 1.3, visible: true, coat: coat)
-        cat.velocity = velocity; cat.phase = phase; cat.elapsed = elapsed; cat.wiggle = wiggle; cat.swing = swing
+        cat.gait = abs(velocity) * phase; cat.velocity = velocity; cat.phase = phase; cat.elapsed = elapsed; cat.wiggle = wiggle; cat.swing = swing
         return cat
     }
     let poses: [(String, Cat)] = [
