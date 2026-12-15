@@ -32,7 +32,7 @@ enum SpriteAtlas {
     /// Code asks for poses by name, so artwork can be reordered or given more frames without touching code.
     enum Pose: String, CaseIterable {
         case stand, idle, walk, run, turn, sitDown, sit, loafDown, loaf, sleepDown, sleep
-        case groom, stretch, yawn, crouch, creep, wiggle, pounce, bat, held
+        case groom, stretch, yawn, crouch, creep, wiggle, pounce, bat, held, pawLift
     }
     static func cells(_ pose: Pose, coat: Int) -> [Int] { sheet(for: coat)?.animations[pose.rawValue] ?? [] }
     /// The `step`th cell of a pose, wrapping around; cell 0 if the artwork is missing.
@@ -96,7 +96,21 @@ enum SpriteAtlas {
         }
     }
 
+    struct Entry {
+        let cells: [Int]
+        let ends: [Double]
+        var duration: Double { ends.last ?? 0 }
+        init(from old: Cat, to new: Cat) {
+            cells = transition(from: frameIndex(old), to: frameIndex(new), coat: new.coat)
+            ends = transitionEnds(cells, coat: new.coat)
+        }
+    }
+
     static func frameIndex(_ cat: Cat) -> Int {
+        if !cat.dangling, cat.elapsed < 0, let entry = cat.entry,
+           let step = entry.ends.firstIndex(where: { cat.elapsed + entry.duration < $0 }) {
+            return entry.cells[step]
+        }
         func at(_ pose: Pose, _ step: Int) -> Int { cell(pose, step, coat: cat.coat) }
         func count(_ pose: Pose) -> Int { max(1, cells(pose, coat: cat.coat).count) }
         func seconds(_ pose: Pose) -> Double { duration(pose, coat: cat.coat) }
@@ -137,21 +151,38 @@ enum SpriteAtlas {
         case .walking: return walking
         case .running, .chasing, .goingHome: return abs(cat.velocity) > 18 * cat.size.scale ? running : walking
         case .playing:
-            if abs(cat.velocity) > 20 * cat.size.scale { return running }
-            if !stopped { return walking }
             // One swipe right after hitting the ball, then sit and watch; crouch again just before the next swipe.
             let sinceBat = cat.phase - cat.batAt
-            if sinceBat < seconds(.bat) { return once(.bat, elapsed: sinceBat) }
+            // At 8 fps a 300 ms swipe would lose half its poses. Keep physics at real time.
+            let swipe = max(seconds(.bat), cat.batFrameInterval * Double(count(.bat)))
+            if sinceBat < swipe { return once(.bat, elapsed: sinceBat, period: swipe) }
+            if abs(cat.velocity) > 20 * cat.size.scale { return running }
+            if !stopped { return walking }
+            let lift = seconds(.pawLift)
+            if sinceBat < swipe + lift {
+                return once(.pawLift, elapsed: swipe + lift - sinceBat)
+            }
+            if cat.ballInReach && cat.pounceCooldown > 0 {
+                return cat.pounceCooldown <= lift ? once(.pawLift, elapsed: lift - cat.pounceCooldown) : at(.sit, 0)
+            }
             if cat.pounceCooldown > 0.35 { return at(.sit, 0) }
             return loop(.crouch)
         }
     }
-    /// Rest poses are connected by their actual in-between art; other changes retain Claude's short blend.
+    // These poses already include their lead-in or must track a physical event.
+    static func directPlayback(_ cat: Cat, frame: Int) -> Bool {
+        cat.dangling || cat.action == .hopping || cat.action == .pouncing ||
+        cat.action == .stretching || cat.action == .grooming ||
+        cat.entry != nil || (cat.action == .playing &&
+            (group(frame, coat: cat.coat) == .bat || group(frame, coat: cat.coat) == .pawLift))
+    }
+
+    /// Rest poses are connected by their actual in-between art.
     static func transition(from: Int, to: Int, coat: Int) -> [Int] {
         // How far down the rest ladder a pose is: standing, sitting, loafing, asleep.
         func rank(_ cell: Int) -> Int {
             switch pose(of: cell, coat: coat)?.pose {
-            case .sit, .loafDown, .groom, .yawn, .bat: return 1
+            case .sit, .loafDown, .groom, .yawn, .bat, .pawLift: return 1
             case .loaf, .sleepDown: return 2
             case .sleep: return 3
             default: return 0 }
@@ -196,7 +227,7 @@ enum SpriteAtlas {
         sheetImages[path] = image
         return image
     }
-    /// Frames in the same cycle step through each other; anything else is a pose change worth blending.
+    /// Frames in the same cycle do not need a transition.
     static func group(_ frame: Int, coat: Int) -> Pose? {
         switch pose(of: frame, coat: coat)?.pose {
         case .stand, .idle: return .stand

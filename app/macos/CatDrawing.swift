@@ -383,7 +383,7 @@ final class HabitatView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    /// Last pose shown per cat slot, so a pose change (sit, stand, turn) blends instead of jumping.
+    /// Last pose and active transition per cat slot.
     private struct Shown {
         var frame: Int
         var direction: Double
@@ -396,11 +396,10 @@ final class HabitatView: NSView {
         var sequenceDirection = 1.0
     }
     private var shown: [Int: Shown] = [:]
-    static let blendTime = 0.15
-    /// True while some cat is blending between poses; the app keeps full frame rate for it.
+    /// Keep full frame rate while playing a transition.
     var blending: Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        return shown.values.contains { $0.fromFrame >= 0 && now - $0.since < max(HabitatView.blendTime, $0.duration) }
+        return shown.values.contains { $0.fromFrame >= 0 && now - $0.since < $0.duration }
     }
     private func drawCat(_ i: Int, baseline: CGFloat) {
         let cat = colony.cats[i]
@@ -409,9 +408,15 @@ final class HabitatView: NSView {
         let frame = SpriteAtlas.frameIndex(cat)
         let now = ProcessInfo.processInfo.systemUptime
         var memory = shown[i] ?? Shown(frame: frame, direction: cat.direction)
-        let inTransition = now - memory.since < memory.duration
-            && !cat.dangling && cat.action != .hopping
         let turn = SpriteAtlas.cells(.turn, coat: cat.coat)
+        let movingToToy = cat.action == .playing && abs(cat.velocity) > 1.5 * cat.size.scale
+        if SpriteAtlas.directPlayback(cat, frame: frame) ||
+            (movingToToy && cat.direction == memory.direction && memory.sequence != turn) {
+            shown[i] = Shown(frame: frame, direction: cat.direction)
+            CatDrawing.cat(cat, at: point)
+            return
+        }
+        let inTransition = now - memory.since < memory.duration
         if (!inTransition && SpriteAtlas.group(frame, coat: cat.coat) != SpriteAtlas.group(memory.frame, coat: cat.coat)) || cat.direction != memory.direction {
             let old = memory
             memory = Shown(frame: frame, direction: cat.direction, fromFrame: old.frame, fromDirection: old.direction, since: now)
@@ -420,7 +425,7 @@ final class HabitatView: NSView {
             memory.sequenceDirection = cat.direction != old.direction ? old.direction : cat.direction
         } else { memory.frame = frame }
         shown[i] = memory
-        if let step = memory.frameEnds.firstIndex(where: { now - memory.since < $0 }), !cat.dangling && cat.action != .hopping {
+        if let step = memory.frameEnds.firstIndex(where: { now - memory.since < $0 }) {
             var at = point
             if memory.sequence == turn {
                 // Turn in place: slide the body's middle from where it was to where the turned pose will be,
@@ -434,11 +439,6 @@ final class HabitatView: NSView {
             return
         }
         CatDrawing.cat(cat, at: point)
-        // The old pose fades out on top of the new one, so there is never a see-through moment.
-        let q = (now - memory.since) / HabitatView.blendTime
-        if memory.sequence.isEmpty && memory.fromFrame >= 0 && q < 1 && cat.action != .hopping {
-            SpriteAtlas.draw(cat, at: point, scale: 1, frame: memory.fromFrame, direction: memory.fromDirection, alpha: CGFloat(1 - q))
-        }
     }
     private var drawnRects: [NSRect] = []
     /// Redraws only the strips around cats and the ball (where they were and where they are now),

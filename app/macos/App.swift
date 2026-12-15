@@ -577,7 +577,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Napping, sitting cats only breathe and swish: a few frames a second is enough.
         frame += 1
         let lively = colony.ball != nil || habitatView?.blending == true || colony.cats.contains { cat in
-            cat.visible && (abs(cat.velocity) > 0.1 || cat.escaping || ![.sleeping, .sitting, .loafing].contains(cat.action))
+            guard cat.visible else { return false }
+            if abs(cat.velocity) > 0.1 || cat.escaping { return true }
+            if cat.action == .sitting {
+                // Wake the timer one idle tick before a yawn so its first frames are visible.
+                let lead = model.power.frameInterval * Double(model.power.idleEvery)
+                let phase = (cat.elapsed + lead - 4).truncatingRemainder(dividingBy: 12)
+                return phase >= 0 && phase < lead + SpriteAtlas.duration(.yawn, coat: cat.coat)
+            }
+            return cat.action != .sleeping && cat.action != .loafing
         }
         if !lively && frame % model.power.idleEvery != 0 { return }
         let dt = now - lastTick; lastTick = now
@@ -596,6 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Out of sight (hidden menu bar, unplugged screen) the cats carry on as usual; only pausing stops them.
         guard !paused, !suspended else { return }
         colony.onStage = overlay?.isVisible == true
+        colony.frameInterval = model.power.frameInterval
         colony.step(dt)
         habitatView?.invalidateCats()
     }

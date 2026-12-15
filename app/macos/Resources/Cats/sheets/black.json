@@ -83,7 +83,14 @@
       69,
       70,
       71,
-      72
+      72,
+      187,
+      188,
+      189,
+      190,
+      191,
+      192,
+      193
     ],
     "sit": [
       73
@@ -91,6 +98,10 @@
     "loafDown": [
       74,
       75,
+      194,
+      195,
+      196,
+      197,
       76,
       77
     ],
@@ -226,11 +237,17 @@
       184,
       185,
       186
+    ],
+    "pawLift": [
+      198,
+      199,
+      200,
+      201
     ]
   },
   "cellHeight": 68,
   "cellWidth": 102,
-  "frameCount": 187,
+  "frameCount": 202,
   "ground": 62,
   "headX": 80,
   "pixelsPerPoint": 2,
@@ -244,9 +261,9 @@
     "walk": 1600,
     "run": 500,
     "turn": 360,
-    "sitDown": 180,
+    "sitDown": 450,
     "sit": 2640,
-    "loafDown": 180,
+    "loafDown": 240,
     "loaf": 2400,
     "sleepDown": 270,
     "sleep": 3080,
@@ -258,6 +275,7 @@
     "wiggle": 400,
     "pounce": 450,
     "bat": 300,
-    "held": 1320
+    "held": 1320,
+    "pawLift": 200
   }
 }

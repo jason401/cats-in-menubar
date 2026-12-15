@@ -133,8 +133,11 @@ struct Cat {
     var turnCooldown = 0.0  // a cat must stand a moment before facing the other way
     var turnHold = 0.0      // stays put while the turn-around frames play
     var batAt = -10.0       // phase of the last paw swipe at the ball
+    var ballInReach = false
+    var batFrameInterval = 0.0
     var pounceCooldown = 0.0
     var elapsed = 0.0       // time in the current action, drives one-shot poses like stretching
+    var entry: SpriteAtlas.Entry?
     var target = 0.0        // where a hunt ends
     var wiggle = 0.0        // butt wiggle before a pounce
     var stuck = 0.0         // time spent playing without moving or batting
@@ -199,6 +202,7 @@ struct Toy {
 }
 
 final class Colony {
+    var frameInterval = PowerLevel.full.frameInterval
     static let walkSpeed = 6.0
     static let runSpeed = 58.0
     static let walkAcceleration = 12.0
@@ -307,7 +311,18 @@ final class Colony {
     }
     static let stretchTime = 3.2
     func start(_ i: Int, _ action: CatAction, for duration: Double) {
-        cats[i].action = action; cats[i].remaining = duration; cats[i].elapsed = 0; cats[i].wiggle = 0; cats[i].tunnelBound = false
+        let previous = cats[i]
+        cats[i].action = action; cats[i].elapsed = 0; cats[i].entry = nil
+        // Pay for the lead-in once, on the same simulation clock that ends the action.
+        cats[i].ballInReach = false
+        if action == .playing { cats[i].batAt = -10 }
+        let locomotion = action == .walking || action == .running || action == .stalking
+        if (action == .stretching || action == .grooming || locomotion) && previous.visible && previous.hiddenFor <= 0 {
+            let entry = SpriteAtlas.Entry(from: previous, to: cats[i])
+            if entry.duration > 0 { cats[i].entry = entry }
+            cats[i].elapsed = -entry.duration
+        }
+        cats[i].remaining = duration - cats[i].elapsed; cats[i].wiggle = 0; cats[i].tunnelBound = false
     }
     private func overlap(_ a: Lane, _ b: Lane) -> Double { min(a.upper, b.upper) - max(a.lower, b.lower) }
     func clamp(_ x: Double, to lane: Lane, for i: Int) -> Double {
@@ -421,8 +436,14 @@ final class Colony {
         }
         // Sometimes a walk heads into the notch and comes out on the other side.
         if !quiet, cats[i].action == .walking, random() < 0.25, let ends = tunnelEnds(), lane == ends.left || lane == ends.right {
-            cats[i].tunnelBound = true
-            cats[i].destination = lane == ends.left ? lane.upper - cats[i].radius : lane.lower + cats[i].radius
+            let entrance = lane == ends.left ? lane.upper - cats[i].radius : lane.lower + cats[i].radius
+            // Only commit to the notch when this stroll can reach it, including turning and braking.
+            let approach = abs(entrance - cats[i].x) / (Self.walkSpeed * cats[i].size.scale)
+            let braking = Self.walkSpeed / Self.walkAcceleration
+            if approach + Self.turnTime + braking <= cats[i].remaining + cats[i].elapsed {
+                cats[i].tunnelBound = true
+                cats[i].destination = entrance
+            }
         }
     }
     // MARK: Auto rotation
@@ -546,6 +567,12 @@ final class Colony {
             cats[i].turnCooldown = max(0, cats[i].turnCooldown - dt)
             cats[i].turnHold = max(0, cats[i].turnHold - dt)
             cats[i].pounceCooldown = max(0, cats[i].pounceCooldown - dt)
+            // Keep the paws planted until the cat has stood up.
+            if cats[i].entry != nil && cats[i].elapsed < 0 {
+                cats[i].velocity = 0
+                continue
+            }
+            cats[i].entry = nil
             if cats[i].action == .playing, let dot = ball, dot.kind == .laser, lane.contains(dot.x) {
                 let side = dot.x >= cats[i].x ? 1.0 : -1.0
                 if cats[i].pounceCooldown > 0 {
@@ -567,6 +594,7 @@ final class Colony {
                     // Near the end of the free space the cat cannot get closer than its own body allows;
                     // once it is as close as it can be, it bats from there.
                     let reach = abs(spot - cats[i].x) < 0.5 ? cats[i].radius + 10 : 14 * cats[i].size.scale
+                    cats[i].ballInReach = abs(toy.x - cats[i].x) < reach
                     if cats[i].pounceCooldown > 0 {
                         cats[i].destination = cats[i].x
                     } else if abs(toy.x - cats[i].x) < reach && abs(cats[i].velocity) < 12 {
@@ -574,6 +602,7 @@ final class Colony {
                         ball = toy
                         cats[i].pounceCooldown = 0.9 + random() * 1.4
                         cats[i].batAt = cats[i].phase
+                        cats[i].batFrameInterval = frameInterval
                         cats[i].destination = cats[i].x
                         cats[i].stuck = 0
                     } else {
@@ -650,6 +679,8 @@ final class Colony {
             } else if moving.contains(cats[i].action) && abs(cats[i].velocity) < 0.5 {
                 switch cats[i].action {
                 case .playing, .goingHome: break
+                case .pouncing:
+                    if cats[i].elapsed >= SpriteAtlas.duration(.pounce, coat: cats[i].coat) { cats[i].remaining = 0 }
                 case .stalking: if cats[i].wiggle <= 0 { cats[i].wiggle = 0.7 + random() * 0.7 }
                 case .walking where cats[i].tunnelBound && tunnelEnds() != nil:
                     // A cat already at the entrance may still face away from the notch.
@@ -667,6 +698,11 @@ final class Colony {
             cats[i].velocity += max(-accel * dt, min(accel * dt, change))
             let before = cats[i].x
             cats[i].x += cats[i].velocity * dt
+            // Discrete braking can carry a jump past its prey and trigger a spurious turn.
+            if cats[i].action == .pouncing && delta * (cats[i].destination - cats[i].x) <= 0 {
+                cats[i].x = cats[i].destination
+                cats[i].velocity = 0
+            }
             cats[i].x = clamp(cats[i].x, to: lane, for: i)
             if cats[i].x == lane.lower + cats[i].radius || cats[i].x == lane.upper - cats[i].radius { cats[i].velocity = 0 }
             cats[i].gait += abs(cats[i].x - before)

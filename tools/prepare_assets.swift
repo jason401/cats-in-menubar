@@ -5,7 +5,7 @@ import Cocoa
 // The build measures each pose and writes the menu bar copies; it never crops, fits or rescales a single pose.
 // Every behavior's cells in play order. The app finds poses only by these names.
 let poseNames = ["stand", "idle", "walk", "run", "turn", "sitDown", "sit", "loafDown", "loaf", "sleepDown", "sleep",
-                 "groom", "stretch", "yawn", "crouch", "creep", "wiggle", "pounce", "bat", "held"]
+                 "groom", "stretch", "yawn", "crouch", "creep", "wiggle", "pounce", "bat", "held", "pawLift"]
 struct AtlasSource: Decodable {
     var columns: Int, rows: Int
     var cellWidth: Int; var cellHeight: Int; var headX: Double; var ground: Double

@@ -28,6 +28,53 @@ func runSelfTests(spritesOnly: Bool = false) {
     let restLadder = cells(.sitDown) + cells(.sit) + cells(.loafDown) + cells(.loaf) + cells(.sleepDown)
     expect(SpriteAtlas.transition(from: cells(.stand)[0], to: cells(.sleep)[0], coat: 0) == restLadder, "rest transition reaches sleep through sitting and loaf")
     expect(SpriteAtlas.transition(from: cells(.sleep)[0], to: cells(.stand)[0], coat: 0) == Array(restLadder.reversed()), "waking reverses the transition art")
+    for level in [PowerLevel.full, .eco, .low] {
+        let scene = Colony(count: 1, random: { 0.5 })
+        let lane = Lane(lower: 0, upper: 600)
+        scene.updateLanes([lane])
+        scene.frameInterval = level.frameInterval
+        let dt = level.frameInterval
+        scene.cats[0] = Cat(x: 200, destination: 200, action: .sleeping, visible: true, coat: 0)
+        scene.start(0, .stretching, for: Colony.stretchTime)
+        var stretch = Set<Int>()
+        while scene.cats[0].action == .stretching && scene.cats[0].phase < 5 {
+            stretch.insert(SpriteAtlas.frameIndex(scene.cats[0]))
+            scene.step(dt)
+        }
+        expect(Set(cells(.stretch)).isSubset(of: stretch), "waking preserves every stretch frame")
+        scene.cats[0] = Cat(x: 200, destination: 200, pounceCooldown: 0.53, action: .playing, visible: true, coat: 0)
+        scene.ball = scene.makeToy(x: 211, velocity: 0, lifetime: 10, lane: lane)
+        var swipe = Set<Int>(), lift = [Int]()
+        for _ in 0..<Int(1.25 / dt) {
+            scene.step(dt)
+            let cat = scene.cats[0], frame = SpriteAtlas.frameIndex(cat)
+            if SpriteAtlas.directPlayback(cat, frame: frame) {
+                if cells(.bat).contains(frame) { swipe.insert(frame) }
+                if cells(.pawLift).contains(frame), lift.last != frame { lift.append(frame) }
+            }
+        }
+        expect(swipe == Set(cells(.bat)), "swipe interrupts sitting and shows every paw pose")
+        if level == .full {
+            let paw = cells(.pawLift)
+            expect(lift == paw + paw.dropLast().reversed(), "raise and lower the paw around a swipe")
+        }
+        scene.ball = nil
+        scene.cats[0] = Cat(x: 200, destination: 300, action: .sitting, visible: true, coat: 0)
+        scene.start(0, .walking, for: 5)
+        scene.step(0.4)
+        expect(scene.cats[0].x == 200 && scene.cats[0].elapsed < 0, "no sliding while standing up")
+        scene.step(0.4)
+        expect(scene.cats[0].x > 200 && scene.cats[0].entry == nil, "walk starts after the transition")
+        for sign in [-1.0, 1.0] {
+            let target = 200 + 20 * sign
+            scene.cats[0] = Cat(x: 200, destination: target, direction: sign, action: .pouncing, visible: true, coat: 0)
+            for _ in 0..<Int(1 / dt) {
+                scene.step(dt)
+                expect(scene.cats[0].direction == sign, "no corrective turn on landing")
+            }
+            expect(scene.cats[0].x == target && scene.cats[0].action == .sitting, "land at prey and sit")
+        }
+    }
     // The same amount of time or travel must still play a whole cycle after adding cells.
     for coat in 0..<8 {
         let turn = SpriteAtlas.cells(.turn, coat: coat)
@@ -35,7 +82,7 @@ func runSelfTests(spritesOnly: Bool = false) {
         expect(abs(end - Colony.turnTime) < 0.0001, "turn animation matches the movement pause")
         for sequence in [restLadder, Array(restLadder.reversed())] {
             let ends = SpriteAtlas.transitionEnds(sequence, coat: coat)
-            expect(abs((ends.last ?? 0) - 0.81) < 0.0001, "rest transitions keep their original total duration")
+            expect(abs((ends.last ?? 0) - 1.14) < 0.0001, "rest transitions include the tail curl and lowering the chest")
         }
         let timed: [(CatAction, SpriteAtlas.Pose, Double)] = [
             (.walking, .idle, 2.68), (.sleeping, .sleep, 3.08), (.sitting, .yawn, 0.6),
@@ -77,7 +124,7 @@ func runSelfTests(spritesOnly: Bool = false) {
     // Every artwork set is one 256-cell sprite sheet, plus copies shrunk for 1x/2x screens and each cat size.
     for name in Set((0..<8).compactMap(SpriteAtlas.artworkName)) {
         let sheet = SpriteAtlas.sheet(name)!
-        expect(sheet.columns == 8 && sheet.rows == 32 && (187...256).contains(sheet.frames.count), "\(name) sheet is 8 x 32 cells")
+        expect(sheet.columns == 8 && sheet.rows == 32 && (202...256).contains(sheet.frames.count), "\(name) sheet is 8 x 32 cells")
         for density in [1, 2] { for size in CatSize.allCases {
             let cells = sheet.variants[SpriteAtlas.variant(for: size, density: density)]
             let expected = [sheet.cellWidth, sheet.cellHeight].map { Int((Double($0) * (1 / sheet.pixelsPerPoint) * size.scale * Double(density)).rounded()) }
@@ -550,6 +597,8 @@ func runSelfTests(spritesOnly: Bool = false) {
             pounced = pounced || pointer.cats.contains { $0.action == .pouncing }
         }
         expect(pounced, "a dot held still gets pounced")
+        // Exclude new, unrelated spontaneous ball games after releasing the laser.
+        pointer.mood = PowerLevel.low.mood
         pointer.laserOff()
         for _ in 0..<12 { pointer.step(1.0 / 30) }
         expect(pointer.ball == nil, "letting go switches the dot off")
@@ -679,6 +728,13 @@ func runSelfTests(spritesOnly: Bool = false) {
         for _ in 0..<(30 * 30) { turns.step(1.0 / 30) }
         expect(turns.cats[0].action == .held && !turns.cats[0].swapping, "a held cat is never taken away")
         turns.release(0)
+        // Start the recall scenario with an eligible swap, independent of the preceding random naps.
+        turns.swapGap = 0
+        turns.ball = nil
+        for i in turns.cats.indices where !turns.cats[i].swapping {
+            turns.cats[i].stay = 0
+            turns.cats[i].remaining = 0
+        }
         // Called home while one waits inside to swap: nobody comes back out.
         var guard_ = 0
         while !turns.cats.contains(where: { $0.swapping && $0.home }) && guard_ < 30 * 120 { turns.step(1.0 / 30); guard_ += 1 }
