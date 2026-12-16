@@ -15,6 +15,7 @@ No app ZIP has been published yet. This file starts with the changes since the s
 - **CPU wheel** next to the tower, with a battery ring, cats taking turns after a random wait, and carrying a cat onto the wheel or the tower.
 - **AI Face streaming**: the wheel cat on an AI Face round display at up to 24 fps.
 - Dashboard: **GPU** load and **power use** in watts; opens on hover with each row's details beside it; top apps by CPU and memory.
+- Dashboard rows carry a short gray note beside the name: memory and storage free of the total, the busiest app for CPU, GPU memory in use, and for the battery the watts going in while charging, the Mac's draw while the adapter holds the charge, or the time left on battery.
 - **Speed test** in the network details, with grades and a history in Settings → Monitor.
 - **Update channels**: Stable (default) and Beta, with live update progress.
 - Cats take turns through the tower; Shuffle cats sends them all in for new ones.

@@ -16,6 +16,9 @@ struct SystemStats {
     var diskTotal = 0.0, diskFree = 0.0
     var diskUsed: Double { max(0, diskTotal - diskFree) }
     var hasBattery = false, batteryLevel = 0.0, charging = false, onAC = true, lowPowerMode = false
+    var charged = false                       // the adapter is on and the battery counts as full
+    var minutesLeft: Int?                     // on battery, nil while macOS is still estimating
+    var batteryWatts: Double?                 // into the battery: positive charging, negative discharging
     var networkName = "—", localIP = "—"
     var upload = 0.0, download = 0.0          // bytes per second
     var thermal = ProcessInfo.ThermalState.nominal
@@ -142,7 +145,11 @@ final class SystemMonitor: ObservableObject {
             stats.batteryLevel = maximum > 0 ? current / maximum : 0
             stats.charging = description[kIOPSIsChargingKey] as? Bool ?? false
             stats.onAC = description[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
+            stats.charged = description[kIOPSIsChargedKey] as? Bool ?? false
+            // -1 while macOS is still estimating, which it does for a while after unplugging.
+            stats.minutesLeft = (description[kIOPSTimeToEmptyKey] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         }
+        stats.batteryWatts = stats.hasBattery ? Sensors.batteryWatts() : nil
     }
 
     private func readNetwork(into stats: inout SystemStats, elapsed: Double) {

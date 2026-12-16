@@ -2,11 +2,12 @@ import Foundation
 import IOKit
 
 /// How busy the GPU is, as shares from 0 to 1. Renderer and tiler are the two halves of Apple's GPU
-/// pipeline; not every GPU reports them.
+/// pipeline; not every GPU reports them. Memory is the system memory the GPU is using, in bytes.
 struct GPULoad: Equatable {
     var device: Double
     var renderer: Double?
     var tiler: Double?
+    var memory: Double? = nil
 }
 
 /// GPU load and power draw from read-only IOKit lookups: the GPU driver's own statistics and the
@@ -34,7 +35,9 @@ enum Sensors {
             return min(1, max(0, value / 100))
         }
         guard let device = share("Device Utilization %") else { return nil }
-        return GPULoad(device: device, renderer: share("Renderer Utilization %"), tiler: share("Tiler Utilization %"))
+        let memory = (stats["In use system memory"] as? NSNumber)?.doubleValue
+        return GPULoad(device: device, renderer: share("Renderer Utilization %"), tiler: share("Tiler Utilization %"),
+                       memory: memory.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
     }
 
     /// The whole Mac's power use in watts. The SMC's system power sensor (PSTR) updates about once a
@@ -47,6 +50,25 @@ enum Sensors {
     static func plausibleWatts(_ value: Double?) -> Double? {
         guard let value, value.isFinite, value > 0, value < 500 else { return nil }
         return value
+    }
+
+    /// Power into the battery in watts: positive while charging, negative while it runs the Mac. The gauge
+    /// averages its current over a few seconds, so this trails a change a little.
+    static func batteryWatts() -> Double? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        func value(_ key: String) -> Any? { IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() }
+        return batteryWatts(["Voltage": value("Voltage") as Any, "Amperage": value("Amperage") as Any])
+    }
+
+    /// Voltage in millivolts times the signed current in milliamps. The registry may hand a negative
+    /// current over as its unsigned 64-bit pattern, which the signed read turns back.
+    static func batteryWatts(_ gauge: [String: Any]) -> Double? {
+        guard let volts = (gauge["Voltage"] as? NSNumber)?.doubleValue, volts > 0,
+              let amps = (gauge["Amperage"] as? NSNumber)?.int64Value else { return nil }
+        let watts = volts * Double(amps) / 1_000_000
+        return abs(watts) < 500 ? watts : nil
     }
 
     private static func batterySystemLoad() -> Double? {

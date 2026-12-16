@@ -51,6 +51,10 @@ enum Pref {
 private func bytes(_ value: Double) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .memory)
 }
+/// Disks count in decimal units, as Finder and the storage note do.
+private func diskBytes(_ value: Double) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file)
+}
 /// Short enough for up and down to share one line: "819 B/s", "21 KB/s", "1.4 MB/s".
 private func rate(_ value: Double) -> String {
     let units = ["B", "KB", "MB", "GB"]
@@ -62,6 +66,61 @@ private func rate(_ value: Double) -> String {
 private func percent(_ value: Double) -> String { String(format: "%.1f%%", value * 100) }
 /// "7.4 W", "112 W": one decimal while it still reads at a glance.
 func watts(_ value: Double) -> String { value < 100 ? String(format: "%.1f W", value) : String(format: "%.0f W", value) }
+
+/// The short gray line beside a summary row's name. Each gives its longest form first and shorter ones
+/// after, for a row whose name leaves less room.
+enum SummaryNote {
+    /// Whole gigabytes in the memory's binary units (as Activity Monitor counts them): "13/24 GB free".
+    static func memory(free: Double, total: Double) -> [String] {
+        let gb = 1_073_741_824.0
+        let left = Int((max(0, free) / gb).rounded()), all = Int((total / gb).rounded())
+        return ["\(left)/\(all) GB free", "\(left) GB free"]
+    }
+
+    /// Decimal units as Finder counts a disk: "236/994 GB free", or "1.2/2.0 TB free" from a terabyte up.
+    static func disk(free: Double, total: Double) -> [String] {
+        let free = max(0, free)
+        if total >= 999.5e9 {
+            let all = String(format: "%.1f", total / 1e12)
+            // Under 0.1 TB the tenths would round to nothing, so the free part stays in gigabytes.
+            if free < 99.5e9 {
+                let left = Int((free / 1e9).rounded())
+                return ["\(left) GB/\(all) TB free", "\(left) GB free"]
+            }
+            let left = String(format: "%.1f", free / 1e12)
+            return ["\(left)/\(all) TB free", "\(left) TB free"]
+        }
+        let left = Int((free / 1e9).rounded()), all = Int((total / 1e9).rounded())
+        return ["\(left)/\(all) GB free", "\(left) GB free"]
+    }
+
+    /// One number for the battery's state: what goes into it while charging, what the Mac draws while the
+    /// adapter holds the charge, the time left on battery, or the draw while macOS still estimates that.
+    static func battery(_ s: SystemStats) -> [String] {
+        guard s.hasBattery else { return [] }
+        if s.charging {
+            guard let flow = s.batteryWatts, flow >= 0.5 else { return ["Charging"] }
+            return ["+" + watts(flow)]
+        }
+        if s.onAC {
+            let state = s.charged || BatteryTone.percent(s) >= 100 ? "Full" : "Hold"
+            return s.power.map { ["\(state) · \(watts($0))", state] } ?? [state]
+        }
+        if let minutes = s.minutesLeft { return [String(format: "%d:%02d left", minutes / 60, minutes % 60)] }
+        return s.power.map { ["\u{2212}" + watts($0)] } ?? []
+    }
+
+    /// The system memory the GPU is using: one decimal, since it often stays under a gigabyte.
+    static func gpu(_ load: GPULoad?) -> [String] {
+        guard let bytes = load?.memory else { return [] }
+        let gb = bytes / 1_073_741_824
+        let amount = String(format: gb < 9.95 ? "%.1f GB" : "%.0f GB", gb)
+        return ["\(amount) used", amount]
+    }
+
+    /// The app with the most CPU over the last minute.
+    static func cpu(_ s: SystemStats) -> [String] { s.topCPU.first.map { [$0.name] } ?? [] }
+}
 
 // MARK: Dashboard (opens from the menu bar icon)
 // Two parts: a short summary under the icon with one row per stat, and beside it the full section of the
@@ -195,19 +254,21 @@ struct DashboardView: View {
         let shown = hover.detail == stat
         switch stat {
         case .cpu:
-            SummaryRow(icon: "gauge.with.dots.needle.67percent", title: "CPU", value: percent(s.cpu), meter: s.cpu, selected: shown)
+            SummaryRow(icon: "gauge.with.dots.needle.67percent", title: "CPU", note: SummaryNote.cpu(s), value: percent(s.cpu), meter: s.cpu, selected: shown)
         case .gpu:
-            SummaryRow(icon: "cube.transparent", title: "GPU", value: percent(s.gpu?.device ?? 0), meter: s.gpu?.device ?? 0, selected: shown)
+            SummaryRow(icon: "cube.transparent", title: "GPU", note: SummaryNote.gpu(s.gpu), value: percent(s.gpu?.device ?? 0), meter: s.gpu?.device ?? 0, selected: shown)
         case .memory:
             let used = s.memoryUsed / max(1, s.memoryTotal)
-            SummaryRow(icon: "square.stack.3d.up.fill", title: "Memory", value: percent(used), meter: used, selected: shown)
+            SummaryRow(icon: "square.stack.3d.up.fill", title: "Memory", note: SummaryNote.memory(free: s.memoryTotal - s.memoryUsed, total: s.memoryTotal),
+                       value: percent(used), meter: used, selected: shown)
         case .disk:
             let used = s.diskUsed / max(1, s.diskTotal)
-            SummaryRow(icon: "externaldrive.fill", title: "Storage", value: percent(used), meter: used, selected: shown)
+            SummaryRow(icon: "externaldrive.fill", title: "Storage", note: s.diskTotal > 0 ? SummaryNote.disk(free: s.diskFree, total: s.diskTotal) : [],
+                       value: percent(used), meter: used, selected: shown)
         case .battery:
             if s.hasBattery {
                 let tone = BatteryTone(s)
-                SummaryRow(icon: BatteryTone.icon(s), title: "Battery", value: "\(BatteryTone.percent(s))%", valueColor: tone == .red ? .red : .primary,
+                SummaryRow(icon: BatteryTone.icon(s), title: "Battery", note: SummaryNote.battery(s), value: "\(BatteryTone.percent(s))%", valueColor: tone == .red ? .red : .primary,
                            meter: s.batteryLevel, tint: tone.color, selected: shown)
             } else {
                 SummaryRow(icon: "bolt.fill", title: "Power", value: s.power.map(watts) ?? "Adapter", selected: shown)
@@ -220,10 +281,12 @@ struct DashboardView: View {
     }
 }
 
-/// One stat in the summary: badge, name, the number that matters, and a meter where there is one.
+/// One stat in the summary: badge, name, a gray note beside it, the number that matters, and a meter where there is one.
 private struct SummaryRow: View {
     let icon: String
     let title: String
+    /// Longest form first; the first that fits beside the name and value shows, else the last one cut short.
+    var note: [String] = []
     let value: String
     var valueColor = Color.primary
     /// Network's two rates take a smaller size to fit beside the name.
@@ -237,8 +300,17 @@ private struct SummaryRow: View {
                 .frame(width: 24, height: 24).padding(.top, 4)
                 .background(CatTile().fill(Color.primary.opacity(selected ? 0.2 : 0.12)))
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
+                // Spacing by hand: a 256 pt panel leaves the note about 82 pt beside "Storage" and its value, just enough for "236/994 GB free".
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+                    if !note.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            ForEach(note, id: \.self) { Text($0) }
+                        }
+                        .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                        .padding(.leading, 4)
+                        .layoutPriority(1)   // offered all the room the name and value leave, not a share with the spacer
+                    }
                     Spacer(minLength: 4)
                     Text(value).font(.system(size: valueSize)).monospacedDigit().foregroundStyle(valueColor).lineLimit(1).fixedSize()
                 }
@@ -302,8 +374,8 @@ struct DashboardDetailView: View {
             }
         case .disk:
             StatSection(icon: "externaldrive.fill", title: "Storage", open: open, help: "Open Storage settings", divider: false) {
-                Detail("Used", "\(bytes(s.diskUsed)) of \(bytes(s.diskTotal))")
-                Detail("Free", bytes(max(0, s.diskTotal - s.diskUsed)))
+                Detail("Used", "\(diskBytes(s.diskUsed)) of \(diskBytes(s.diskTotal))")
+                Detail("Free", diskBytes(max(0, s.diskTotal - s.diskUsed)))
             }
         case .battery:
             if s.hasBattery {

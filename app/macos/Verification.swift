@@ -905,6 +905,7 @@ func runSelfTests(spritesOnly: Bool = false) {
     testUpdateChannels(expect)
     testBatteryTone(expect)
     testSensors(expect)
+    testSummaryNotes(expect)
     testFinderKeys(expect)
     testQuitOnClose(expect)
     testPermissions(expect)
@@ -1549,6 +1550,39 @@ func testSensors(_ expect: (@autoclosure () -> Bool, String) -> Void) {
     expect(SMC.float(type: SMC.floatType, size: 4, bytes: (bits, 0, 0, 0)) == 15.5, "SMC float values are little-endian")
     expect(SMC.float(type: SMC.code("ui16"), size: 2, bytes: (bits, 0, 0, 0)) == nil, "other SMC types are not read as floats")
     expect(watts(7.42) == "7.4 W" && watts(112.4) == "112 W", "watts read at a glance")
+    expect(Sensors.gpuLoad(from: ["Device Utilization %": 12, "In use system memory": 411_271_168])?.memory == 411_271_168
+           && Sensors.gpuLoad(from: ["Device Utilization %": 12])?.memory == nil, "GPU memory in use is optional")
+    expect(Sensors.batteryWatts(["Voltage": 12_500, "Amperage": 2_000]) == 25, "charging current gives watts into the battery")
+    expect(Sensors.batteryWatts(["Voltage": 12_000, "Amperage": NSNumber(value: UInt64(bitPattern: -1_000))]) == -12,
+           "a discharge current stored as its unsigned pattern reads negative")
+    expect(Sensors.batteryWatts(["Voltage": 0, "Amperage": 100]) == nil && Sensors.batteryWatts([:]) == nil, "no gauge, no battery watts")
+}
+
+func testSummaryNotes(_ expect: (@autoclosure () -> Bool, String) -> Void) {
+    let gib = 1_073_741_824.0
+    expect(SummaryNote.memory(free: 13.4 * gib, total: 24 * gib) == ["13/24 GB free", "13 GB free"], "memory shows whole gigabytes free of the total")
+    expect(SummaryNote.memory(free: -1, total: 8 * gib).first == "0/8 GB free", "memory free never goes below zero")
+    expect(SummaryNote.disk(free: 236.3e9, total: 994.7e9) == ["236/995 GB free", "236 GB free"], "storage counts decimal gigabytes like Finder")
+    expect(SummaryNote.disk(free: 1.23e12, total: 2e12).first == "1.2/2.0 TB free", "storage switches to terabytes from 1 TB")
+    expect(SummaryNote.disk(free: 48e9, total: 2e12) == ["48 GB/2.0 TB free", "48 GB free"], "little room on a big disk stays in gigabytes")
+    var s = SystemStats(); s.hasBattery = true; s.batteryLevel = 0.63; s.onAC = true; s.charging = true; s.batteryWatts = 31.6; s.power = 9
+    expect(SummaryNote.battery(s) == ["+31.6 W"], "charging shows the watts going into the battery")
+    s.batteryWatts = 0.1; expect(SummaryNote.battery(s) == ["Charging"], "charging without a current reading says so")
+    s.charging = false; s.batteryLevel = 0.8; s.power = 8.74
+    expect(SummaryNote.battery(s) == ["Hold · 8.7 W", "Hold"], "an adapter holding the charge shows what the Mac draws")
+    s.charged = true; expect(SummaryNote.battery(s).first == "Full · 8.7 W", "a full battery on the adapter says Full")
+    s.charged = false; s.batteryLevel = 1; s.power = nil; expect(SummaryNote.battery(s) == ["Full"], "100% counts as full without a power reading")
+    s.onAC = false; s.batteryLevel = 0.54; s.minutesLeft = 222; s.power = 12
+    expect(SummaryNote.battery(s) == ["3:42 left"], "on battery shows the time left")
+    s.minutesLeft = 5; expect(SummaryNote.battery(s) == ["0:05 left"], "minutes keep two digits")
+    s.minutesLeft = nil; expect(SummaryNote.battery(s) == ["\u{2212}12.0 W"], "while macOS estimates, the draw shows instead")
+    s.hasBattery = false; expect(SummaryNote.battery(s).isEmpty, "no battery, no note (the Power row shows the watts)")
+    expect(SummaryNote.gpu(GPULoad(device: 0.1, memory: 0.84 * gib)) == ["0.8 GB used", "0.8 GB"]
+           && SummaryNote.gpu(GPULoad(device: 0.1, memory: 12.3 * gib)).first == "12 GB used" && SummaryNote.gpu(GPULoad(device: 0.1)).isEmpty,
+           "GPU memory keeps a decimal under 10 GB")
+    var apps = SystemStats(); expect(SummaryNote.cpu(apps).isEmpty, "no app list, no CPU note")
+    apps.topCPU = [AppUsage(name: "Chrome", value: 0.08), AppUsage(name: "Mail", value: 0.02)]
+    expect(SummaryNote.cpu(apps) == ["Chrome"], "CPU names the busiest app")
 }
 
 func testBatteryTone(_ expect: (@autoclosure () -> Bool, String) -> Void) {
